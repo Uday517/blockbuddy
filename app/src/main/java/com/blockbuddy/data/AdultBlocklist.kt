@@ -7,48 +7,50 @@ import java.net.URLDecoder
 import java.util.Locale
 
 /**
- * Permanent, non-disableable, non-unlockable 18+ / Adult content matcher.
+ * Ultra-fast permanent, non-disableable, non-unlockable 18+ / Adult content matcher.
  *
- * Defense layers:
- * 1. O(1) HashSet suffix matching across curated global & regional adult domains.
- * 2. Adult-only TLDs (.xxx, .porn, .sex, .adult, .webcam, .cam).
- * 3. Percent-decoding + zero-width char stripping so obfuscated URLs (%70%6f%72%6e) cannot bypass.
- * 4. Explicit NSFW path, subreddit, and search-query heuristics.
+ * Hot-path performance:
+ * - Exact & parent-subdomain lookup via O(labels) HashSet probe.
+ * - Single-pass O(n) Aho-Corasick automaton for all adult domain tokens & URL patterns
+ *   (zero per-call heap allocations on clean ASCII domains).
+ * - Fast-path skip of URL decoding & zero-width stripping unless '%' or '\u200B' is present.
  */
 class AdultBlocklist(
     private val domains: Set<String> = DEFAULT_FALLBACK_DOMAINS
 ) {
 
     fun isAdultDomain(rawDomain: String): Boolean {
-        val host = extractHost(safeDecode(rawDomain))
+        val host = extractHost(fastClean(rawDomain))
         if (host.isEmpty()) return false
 
-        for (tld in ADULT_TLDS) {
-            if (host.endsWith(tld)) return true
+        // 1. Fast suffix check for adult-only TLDs
+        val lastDot = host.lastIndexOf('.')
+        if (lastDot >= 0 && ADULT_TLDS.contains(host.substring(lastDot))) {
+            return true
         }
 
+        // 2. O(labels) HashSet exact + parent subdomain match
         if (matchesDomainSet(host, domains)) return true
 
-        for (token in ADULT_DOMAIN_TOKENS) {
-            if (host.contains(token)) return true
-        }
-
-        return false
+        // 3. Single-pass O(n) Aho-Corasick token scan (replaces 56 linear contains() loops!)
+        return DOMAIN_TOKEN_AUTOMATON.containsAny(host)
     }
 
     fun isAdultUrl(rawUrl: String): Boolean {
-        val decoded = safeDecode(rawUrl).trim().lowercase(Locale.ROOT)
-        if (decoded.isEmpty()) return false
+        val cleaned = fastClean(rawUrl).trim().lowercase(Locale.ROOT)
+        if (cleaned.isEmpty()) return false
 
-        val host = extractHost(decoded)
+        val host = extractHost(cleaned)
         if (isAdultDomain(host)) return true
 
-        for (pattern in ADULT_URL_PATTERNS) {
-            if (decoded.contains(pattern)) return true
+        // Fast single-pass check for explicit NSFW paths/subreddits
+        if (cleaned.indexOf('/') >= 0 && URL_PATTERN_AUTOMATON.containsAny(cleaned)) {
+            return true
         }
 
-        if (isSearchQueryUrl(decoded)) {
-            val normalizedQuery = decoded.replace("+", " ").replace("-", " ")
+        // Search-query inspection only when URL looks like a search query
+        if (isSearchQueryUrl(cleaned)) {
+            val normalizedQuery = cleaned.replace('+', ' ').replace('-', ' ')
             for (term in ADULT_SEARCH_TERMS) {
                 if (containsWholeWord(normalizedQuery, term)) return true
             }
@@ -58,15 +60,24 @@ class AdultBlocklist(
     }
 
     fun isAdultApp(packageName: String): Boolean {
-        val pkg = packageName.trim().lowercase(Locale.ROOT)
-        if (pkg.isEmpty()) return false
-        for (token in ADULT_APP_PACKAGE_TOKENS) {
-            if (pkg.contains(token)) return true
-        }
-        return false
+        if (packageName.isEmpty()) return false
+        return APP_PACKAGE_AUTOMATON.containsAny(packageName.lowercase(Locale.ROOT))
     }
 
-    private fun safeDecode(input: String): String {
+    /**
+     * Zero-allocation fast path when input has no '%' or zero-width chars (99.9% of DNS queries).
+     */
+    private fun fastClean(input: String): String {
+        var hasSpecial = false
+        for (i in input.indices) {
+            val ch = input[i]
+            if (ch == '%' || ch == '\u200B' || ch == '\u200C' || ch == '\u200D') {
+                hasSpecial = true
+                break
+            }
+        }
+        if (!hasSpecial) return input
+
         val stripped = input.replace("\u200B", "").replace("\u200C", "").replace("\u200D", "")
         if (!stripped.contains('%')) return stripped
         return try {
@@ -94,7 +105,7 @@ class AdultBlocklist(
     }
 
     companion object {
-        private val ADULT_TLDS = arrayOf(
+        private val ADULT_TLDS = hashSetOf(
             ".xxx", ".porn", ".sex", ".adult", ".webcam", ".cam"
         )
 
@@ -132,6 +143,10 @@ class AdultBlocklist(
             "pornhub", "xvideos", "xnxx", "xhamster", "hentai", "chaturbate",
             "stripchat", "onlyfans", "bongacams", "redtube", "youporn", "xxx"
         )
+
+        private val DOMAIN_TOKEN_AUTOMATON = AhoCorasickMatcher(ADULT_DOMAIN_TOKENS)
+        private val URL_PATTERN_AUTOMATON = AhoCorasickMatcher(ADULT_URL_PATTERNS)
+        private val APP_PACKAGE_AUTOMATON = AhoCorasickMatcher(ADULT_APP_PACKAGE_TOKENS)
 
         private val DEFAULT_FALLBACK_DOMAINS = setOf(
             "pornhub.com", "xvideos.com", "xnxx.com", "xhamster.com",

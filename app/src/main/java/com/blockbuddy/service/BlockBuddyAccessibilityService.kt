@@ -62,10 +62,13 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
             lastInspectedUrl = ""
             checkAppAndAntiTamper(pkg)
 
-            // Also inspect active window root package to prevent split-screen / overlay bypasses
-            val rootPkg = rootInActiveWindow?.packageName?.toString()
-            if (!rootPkg.isNullOrEmpty() && rootPkg != pkg && rootPkg != packageName) {
-                checkAppAndAntiTamper(rootPkg)
+            // Only perform split-screen rootInActiveWindow Binder IPC when a lock is actually active
+            val app = BlockBuddyApp.instance
+            if (app.blockEngine.isAnyScheduleOrTimerActive(app.policyStore.currentSnapshot())) {
+                val rootPkg = rootInActiveWindow?.packageName?.toString()
+                if (!rootPkg.isNullOrEmpty() && rootPkg != pkg && rootPkg != packageName) {
+                    checkAppAndAntiTamper(rootPkg)
+                }
             }
 
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
@@ -217,14 +220,12 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         if (nowElapsed - lastBlockedOverlayElapsedMs < OVERLAY_COOLDOWN_MS) return
         lastBlockedOverlayElapsedMs = nowElapsed
 
-        if (isBrowser) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-        } else {
-            performGlobalAction(GLOBAL_ACTION_HOME)
-        }
-
         val intent = Intent(this, BlockOverlayActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
             when (decision) {
                 is BlockDecision.BlockedPermanentAdult -> {
                     putExtra(BlockOverlayActivity.EXTRA_TARGET, decision.target)
@@ -260,7 +261,11 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
                 else -> return
             }
         }
+        // Snap shield instantly with zero animation lag, then navigate browser away
         startActivity(intent)
+        if (isBrowser) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        }
     }
 
     /**

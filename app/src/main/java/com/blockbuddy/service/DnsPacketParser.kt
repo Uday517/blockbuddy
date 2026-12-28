@@ -231,13 +231,55 @@ object DnsPacketParser {
     }
 
     /**
-     * Extracts minimum TTL (in seconds) from a DNS response or returns default 60s, clamped to [15, 300].
+     * Parses the real minimum TTL (in seconds) across all DNS Answer Resource Records,
+     * clamped to [60, 600] seconds to maximize cache hit rate and minimize cellular/Wi-Fi radio wakeups.
      */
     fun extractCacheTtlSeconds(dnsResponse: ByteArray, length: Int): Int {
         if (length < 12) return 60
         val rcode = dnsResponse[3].toInt() and 0x0F
-        if (rcode != 0) return 30 // Short cache for negative answers
-        return 120
+        if (rcode != 0) return 45 // Short cache for NXDOMAIN/SERVFAIL
+
+        val qdCount = readUInt16(dnsResponse, 4)
+        val anCount = readUInt16(dnsResponse, 6)
+        if (anCount == 0) return 60
+
+        var pos = 12
+        // Skip Question section(s)
+        for (q in 0 until qdCount) {
+            pos = skipDnsName(dnsResponse, pos, length)
+            if (pos < 0 || pos + 4 > length) return 120
+            pos += 4 // QTYPE + QCLASS
+        }
+
+        var minTtl = Int.MAX_VALUE
+        for (a in 0 until anCount) {
+            pos = skipDnsName(dnsResponse, pos, length)
+            if (pos < 0 || pos + 10 > length) break
+            // TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2)
+            val ttl = ((dnsResponse[pos + 4].toInt() and 0xFF) shl 24) or
+                ((dnsResponse[pos + 5].toInt() and 0xFF) shl 16) or
+                ((dnsResponse[pos + 6].toInt() and 0xFF) shl 8) or
+                (dnsResponse[pos + 7].toInt() and 0xFF)
+            val rdLen = readUInt16(dnsResponse, pos + 8)
+            if (ttl > 0 && ttl < minTtl) minTtl = ttl
+            pos += 10 + rdLen
+            if (pos > length) break
+        }
+
+        return if (minTtl == Int.MAX_VALUE) 120 else minTtl.coerceIn(60, 600)
+    }
+
+    private fun skipDnsName(buf: ByteArray, start: Int, limit: Int): Int {
+        var pos = start
+        var steps = 0
+        while (pos < limit && steps < 64) {
+            val len = buf[pos].toInt() and 0xFF
+            if (len == 0) return pos + 1
+            if ((len and 0xC0) == 0xC0) return if (pos + 2 <= limit) pos + 2 else -1
+            pos += 1 + len
+            steps++
+        }
+        return -1
     }
 
     /**
