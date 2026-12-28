@@ -18,6 +18,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,11 +81,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -91,6 +99,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.blockbuddy.BlockBuddyApp
 import com.blockbuddy.data.ShieldStats
 import com.blockbuddy.engine.MuseGatekeeper
@@ -206,7 +217,12 @@ private fun MainDashboard() {
     var editingSchedule by remember { mutableStateOf<BlockSchedule?>(null) }
     var showCreateScheduleDialog by remember { mutableStateOf(false) }
 
-    val installedApps = remember { loadInstalledApps(context) }
+    val installedApps by produceState(initialValue = emptyList<InstalledAppInfo>(), key1 = context) {
+        value = withContext(Dispatchers.IO) { loadInstalledApps(context) }
+    }
+    val appLabelMap = remember(installedApps) {
+        installedApps.associate { it.packageName to it.label }
+    }
 
     LaunchedEffect(Unit) {
         app.policyStore.pruneExpired()
@@ -270,29 +286,41 @@ private fun MainDashboard() {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            when (selectedTab) {
-                0 -> ShieldOverviewTab(
-                    snapshot = snapshot,
-                    stats = stats,
-                    installedApps = installedApps,
-                    onStartVpn = {
-                        val prep = VpnService.prepare(context)
-                        if (prep != null) {
-                            vpnPermissionLauncher.launch(prep)
-                        } else {
-                            BlockBuddyVpnService.start(context)
+            Crossfade(
+                targetState = selectedTab,
+                animationSpec = tween(durationMillis = 180),
+                label = "tab_crossfade"
+            ) { tab ->
+                when (tab) {
+                    0 -> ShieldOverviewTab(
+                        snapshot = snapshot,
+                        stats = stats,
+                        installedApps = installedApps,
+                        appLabelMap = appLabelMap,
+                        onStartVpn = {
+                            val prep = VpnService.prepare(context)
+                            if (prep != null) {
+                                vpnPermissionLauncher.launch(prep)
+                            } else {
+                                BlockBuddyVpnService.start(context)
+                            }
                         }
-                    }
-                )
-                1 -> SchedulesTab(
-                    snapshot = snapshot,
-                    onEditSchedule = { sched ->
-                        editingSchedule = sched
-                        showCreateScheduleDialog = true
-                    }
-                )
-                2 -> TimersTab(snapshot = snapshot, installedApps = installedApps)
-                3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog, installedApps = installedApps)
+                    )
+                    1 -> SchedulesTab(
+                        snapshot = snapshot,
+                        appLabelMap = appLabelMap,
+                        onEditSchedule = { sched ->
+                            editingSchedule = sched
+                            showCreateScheduleDialog = true
+                        }
+                    )
+                    2 -> TimersTab(
+                        snapshot = snapshot,
+                        installedApps = installedApps,
+                        appLabelMap = appLabelMap
+                    )
+                    3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog, installedApps = installedApps)
+                }
             }
         }
     }
@@ -301,6 +329,7 @@ private fun MainDashboard() {
         ScheduleEditorDialog(
             initialSchedule = editingSchedule,
             installedApps = installedApps,
+            appLabelMap = appLabelMap,
             onDismiss = {
                 showCreateScheduleDialog = false
                 editingSchedule = null
@@ -321,22 +350,57 @@ private fun MainDashboard() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShieldOverviewTab(
     snapshot: BlockPolicySnapshot,
     stats: ShieldStats,
     installedApps: List<InstalledAppInfo>,
+    appLabelMap: Map<String, String>,
     onStartVpn: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val app = BlockBuddyApp.instance
-    val accessibilityActive = BlockBuddyAccessibilityService.isServiceRunning()
-    val vpnActive = BlockBuddyVpnService.isRunning.get()
-    val deviceAdminActive = isDeviceAdminEnabled(context)
-    val batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+    var resumeTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Read resumeTick so returning from Settings/dialogs immediately recomposes guard statuses
+    val refreshKey = resumeTick
+    val accessibilityActive = remember(refreshKey) { BlockBuddyAccessibilityService.isServiceRunning() }
+    val vpnActive = remember(refreshKey, stats) { BlockBuddyVpnService.isRunning.get() }
+    val deviceAdminActive = remember(refreshKey) { isDeviceAdminEnabled(context) }
+    val batteryUnrestricted = remember(refreshKey) { isIgnoringBatteryOptimizations(context) }
     val guardsReady = listOf(accessibilityActive, vpnActive, deviceAdminActive, batteryUnrestricted).count { it }
     val nowMs = System.currentTimeMillis()
-    val anyLockActive = app.blockEngine.isAnyScheduleOrTimerActive(snapshot, nowMs)
+    val nowZdt = ZonedDateTime.now()
+    val activeSchedules = remember(snapshot, refreshKey) {
+        snapshot.schedules.filter { ScheduleEvaluator.isScheduleActive(it, nowZdt) }
+    }
+    val activeTimers = remember(snapshot, refreshKey) {
+        snapshot.timers.filter { it.endEpochMs > nowMs }
+    }
+    val anyLockActive = activeSchedules.isNotEmpty() || activeTimers.isNotEmpty()
+    val currentlyBlockedApps = remember(activeSchedules, activeTimers, appLabelMap) {
+        (activeSchedules.flatMap { it.blockedPackages } + activeTimers.flatMap { it.blockedPackages })
+            .distinct()
+            .map { friendlyAppName(it, appLabelMap) }
+            .sortedBy { it.lowercase(Locale.ROOT) }
+    }
+    val currentlyBlockedDomains = remember(activeSchedules, activeTimers) {
+        (activeSchedules.flatMap { it.blockedDomains } + activeTimers.flatMap { it.blockedDomains })
+            .distinct()
+            .sorted()
+    }
     val activeGrants = snapshot.grants.filter { it.expiresAtEpochMs > nowMs }
 
     var testDomainInput by remember { mutableStateOf("") }
@@ -344,9 +408,8 @@ private fun ShieldOverviewTab(
     var showVpnBypassPicker by remember { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -427,7 +490,9 @@ private fun ShieldOverviewTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -457,6 +522,24 @@ private fun ShieldOverviewTab(
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
+                    if (anyLockActive) {
+                        if (currentlyBlockedApps.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            TargetChipList(
+                                label = "Locked Apps (${currentlyBlockedApps.size})",
+                                items = currentlyBlockedApps,
+                                accent = EmeraldPrimary
+                            )
+                        }
+                        if (currentlyBlockedDomains.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TargetChipList(
+                                label = "Locked Websites (${currentlyBlockedDomains.size})",
+                                items = currentlyBlockedDomains,
+                                accent = MuseViolet
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -542,12 +625,7 @@ private fun ShieldOverviewTab(
                 subtitle = "Keeps event-driven shield alive without Doze kills",
                 enabled = batteryUnrestricted,
                 actionLabel = "Allow",
-                onAction = {
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:${context.packageName}")
-                    }
-                    context.startActivity(intent)
-                }
+                onAction = { requestIgnoreBatteryOptimizations(context) }
             )
         }
 
@@ -807,9 +885,11 @@ private fun EngineSetupRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SchedulesTab(
     snapshot: BlockPolicySnapshot,
+    appLabelMap: Map<String, String>,
     onEditSchedule: (BlockSchedule) -> Unit
 ) {
     val context = LocalContext.current
@@ -817,9 +897,8 @@ private fun SchedulesTab(
     val nowZdt = ZonedDateTime.now()
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -893,20 +972,22 @@ private fun SchedulesTab(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Apps (${schedule.blockedPackages.size}): " +
-                            schedule.blockedPackages.take(4).joinToString(", ").ifBlank { "None" } +
-                            if (schedule.blockedPackages.size > 4) " +${schedule.blockedPackages.size - 4} more" else "",
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val appNames = remember(schedule.blockedPackages, appLabelMap) {
+                        schedule.blockedPackages
+                            .map { friendlyAppName(it, appLabelMap) }
+                            .sortedBy { it.lowercase(Locale.ROOT) }
+                    }
+                    TargetChipList(
+                        label = "Blocked Apps (${appNames.size})",
+                        items = appNames,
+                        accent = EmeraldPrimary
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Websites (${schedule.blockedDomains.size}): " +
-                            schedule.blockedDomains.take(6).joinToString(", ").ifBlank { "None" },
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TargetChipList(
+                        label = "Blocked Websites (${schedule.blockedDomains.size})",
+                        items = schedule.blockedDomains.sorted(),
+                        accent = MuseViolet
                     )
                 }
             }
@@ -918,7 +999,8 @@ private fun SchedulesTab(
 @Composable
 private fun TimersTab(
     snapshot: BlockPolicySnapshot,
-    installedApps: List<InstalledAppInfo>
+    installedApps: List<InstalledAppInfo>,
+    appLabelMap: Map<String, String>
 ) {
     val context = LocalContext.current
     val app = BlockBuddyApp.instance
@@ -931,9 +1013,8 @@ private fun TimersTab(
     var showAppPicker by remember { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -948,14 +1029,51 @@ private fun TimersTab(
         if (activeTimers.isNotEmpty()) {
             items(activeTimers, key = { it.id }) { timer ->
                 val minsLeft = ((timer.endEpochMs - nowMs) / 60_000L).coerceAtLeast(1)
+                val timerAppNames = remember(timer.blockedPackages, appLabelMap) {
+                    timer.blockedPackages
+                        .map { friendlyAppName(it, appLabelMap) }
+                        .sortedBy { it.lowercase(Locale.ROOT) }
+                }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF102A23)),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(timer.name, color = EmeraldPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text("${minsLeft}m remaining • ${timer.blockedPackages.size} apps • ${timer.blockedDomains.size} sites", color = TextPrimary, fontSize = 13.sp)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(timer.name, color = EmeraldPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Surface(
+                                color = EmeraldPrimary.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "${minsLeft}m left",
+                                    color = EmeraldPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        TargetChipList(
+                            label = "Blocked Apps (${timerAppNames.size})",
+                            items = timerAppNames,
+                            accent = EmeraldPrimary
+                        )
+                        TargetChipList(
+                            label = "Blocked Websites (${timer.blockedDomains.size})",
+                            items = timer.blockedDomains.sorted(),
+                            accent = MuseViolet
+                        )
                     }
                 }
             }
@@ -965,7 +1083,9 @@ private fun TimersTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Start Quick Lock Timer", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -983,6 +1103,19 @@ private fun TimersTab(
 
                     OutlinedButton(onClick = { showAppPicker = true }, modifier = Modifier.fillMaxWidth()) {
                         Text("Select Apps to Lock (${selectedPackages.size} selected)")
+                    }
+
+                    val selectedAppNames = remember(selectedPackages, appLabelMap) {
+                        selectedPackages
+                            .map { friendlyAppName(it, appLabelMap) }
+                            .sortedBy { it.lowercase(Locale.ROOT) }
+                    }
+                    if (selectedAppNames.isNotEmpty()) {
+                        TargetChipList(
+                            label = "Selected Apps",
+                            items = selectedAppNames,
+                            accent = EmeraldPrimary
+                        )
                     }
 
                     OutlinedTextField(
@@ -1055,9 +1188,8 @@ private fun MuseConfigTab(
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -1432,6 +1564,7 @@ private fun SingleAppPickerDialog(
 private fun ScheduleEditorDialog(
     initialSchedule: BlockSchedule?,
     installedApps: List<InstalledAppInfo>,
+    appLabelMap: Map<String, String>,
     onDismiss: () -> Unit,
     onSave: (BlockSchedule) -> Unit
 ) {
@@ -1531,6 +1664,19 @@ private fun ScheduleEditorDialog(
 
                 OutlinedButton(onClick = { showAppPicker = true }, modifier = Modifier.fillMaxWidth()) {
                     Text("Pick Blocked Apps (${selectedApps.size})")
+                }
+
+                val selectedAppNames = remember(selectedApps, appLabelMap) {
+                    selectedApps
+                        .map { friendlyAppName(it, appLabelMap) }
+                        .sortedBy { it.lowercase(Locale.ROOT) }
+                }
+                if (selectedAppNames.isNotEmpty()) {
+                    TargetChipList(
+                        label = "Apps in this schedule",
+                        items = selectedAppNames,
+                        accent = EmeraldPrimary
+                    )
                 }
 
                 OutlinedTextField(
@@ -1665,6 +1811,56 @@ private fun AppPickerDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TargetChipList(
+    label: String,
+    items: List<String>,
+    accent: Color,
+    emptyText: String = "None"
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        if (items.isEmpty()) {
+            Text(emptyText, color = TextSecondary.copy(alpha = 0.7f), fontSize = 12.sp)
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items.forEach { item ->
+                    Surface(
+                        color = accent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = item,
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun friendlyAppName(packageName: String, appLabelMap: Map<String, String>): String {
+    appLabelMap[packageName]?.let { return it }
+    return when (packageName) {
+        "com.twitter.android" -> "X (Twitter)"
+        "com.instagram.android" -> "Instagram"
+        "com.reddit.frontpage" -> "Reddit"
+        "com.zhiliaoapp.musically", "com.ss.android.ugc.trill" -> "TikTok"
+        "com.google.android.youtube" -> "YouTube"
+        "com.facebook.katana" -> "Facebook"
+        "com.snapchat.android" -> "Snapchat"
+        else -> packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    }
+}
+
 private fun loadInstalledApps(context: Context): List<InstalledAppInfo> {
     val pm = context.packageManager
     val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -1688,4 +1884,30 @@ private fun isDeviceAdminEnabled(context: Context): Boolean {
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    val packageUri = Uri.parse("package:${context.packageName}")
+    // Prefer AOSP Settings directly so OEMs (e.g., Xiaomi HyperOS/MIUI Security Center)
+    // do not hijack the intent without actually updating Android's Doze whitelist.
+    val aospIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = packageUri
+        setPackage("com.android.settings")
+    }
+    val fallbackIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = packageUri
+    }
+    try {
+        if (aospIntent.resolveActivity(context.packageManager) != null) {
+            context.startActivity(aospIntent)
+        } else {
+            context.startActivity(fallbackIntent)
+        }
+    } catch (_: Exception) {
+        try {
+            context.startActivity(fallbackIntent)
+        } catch (_: Exception) {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
 }

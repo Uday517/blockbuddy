@@ -107,11 +107,20 @@ class BlockOverlayActivity : ComponentActivity() {
         val reasonTitle = intent.getStringExtra(EXTRA_REASON_TITLE) ?: "Blocked"
         val reasonDetail = intent.getStringExtra(EXTRA_REASON_DETAIL) ?: "Protected by BlockBuddy."
         val linkedMusePkg = BlockBuddyApp.instance.policyStore.currentSnapshot().museConfig.museAppPackage
+        val displayTarget = if (targetType == TargetType.APP && target.isNotBlank()) {
+            runCatching {
+                val appInfo = packageManager.getApplicationInfo(target, 0)
+                packageManager.getApplicationLabel(appInfo).toString()
+            }.getOrDefault(target)
+        } else {
+            target
+        }
 
         setContent {
             BlockBuddyTheme {
                 BlockShieldScreen(
                     target = target,
+                    displayTarget = displayTarget,
                     targetType = targetType,
                     isPermanentAdult = isPermanentAdult,
                     reasonTitle = reasonTitle,
@@ -200,6 +209,7 @@ class BlockOverlayActivity : ComponentActivity() {
 @Composable
 private fun BlockShieldScreen(
     target: String,
+    displayTarget: String,
     targetType: TargetType,
     isPermanentAdult: Boolean,
     reasonTitle: String,
@@ -272,12 +282,20 @@ private fun BlockShieldScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = target,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                text = displayTarget,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = EmeraldPrimary,
                 textAlign = TextAlign.Center
             )
+            if (displayTarget != target && target.isNotBlank()) {
+                Text(
+                    text = target,
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
