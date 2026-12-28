@@ -9,11 +9,13 @@ import com.blockbuddy.model.BlockSchedule
 import com.blockbuddy.model.FocusTimer
 import com.blockbuddy.model.MuseAuditEntry
 import com.blockbuddy.model.MuseConfig
+import com.blockbuddy.model.PendingMuseChallenge
 import com.blockbuddy.model.TargetType
 import com.blockbuddy.model.UnlockGrant
 import com.blockbuddy.model.UnlockGrantResult
 import com.blockbuddy.model.UnlockRejectionReason
 import com.blockbuddy.security.MuseCrypto
+import com.blockbuddy.service.MuseAppVerdictParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +42,7 @@ class BlockPolicyStore(
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val snapshotRef = AtomicReference<BlockPolicySnapshot>()
+    private val pendingChallengeRef = AtomicReference<PendingMuseChallenge?>(null)
     private val _snapshotFlow = MutableStateFlow(loadInitialSnapshot())
     val snapshotFlow: StateFlow<BlockPolicySnapshot> = _snapshotFlow.asStateFlow()
 
@@ -51,6 +54,52 @@ class BlockPolicyStore(
     }
 
     fun currentSnapshot(): BlockPolicySnapshot = snapshotRef.get()
+
+    fun createMuseChallenge(
+        target: String,
+        targetType: TargetType,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): PendingMuseChallenge {
+        val challenge = PendingMuseChallenge(
+            code = MuseAppVerdictParser.generateChallengeCode(),
+            target = target,
+            targetType = targetType,
+            createdAtEpochMs = nowEpochMs,
+            expiresAtEpochMs = nowEpochMs + 5 * 60_000L // 5-minute single-use window
+        )
+        pendingChallengeRef.set(challenge)
+        return challenge
+    }
+
+    fun getActiveChallenge(nowEpochMs: Long = System.currentTimeMillis()): PendingMuseChallenge? {
+        val c = pendingChallengeRef.get() ?: return null
+        if (c.expiresAtEpochMs <= nowEpochMs) {
+            pendingChallengeRef.compareAndSet(c, null)
+            return null
+        }
+        return c
+    }
+
+    @Synchronized
+    fun consumeMuseChallenge(
+        expectedCode: String,
+        durationMinutes: Int,
+        source: String,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): UnlockGrantResult? {
+        val active = getActiveChallenge(nowEpochMs) ?: return null
+        if (!active.code.equals(expectedCode, ignoreCase = true)) return null
+        // Clear immediately so it can NEVER be reused
+        pendingChallengeRef.set(null)
+        return grantMuseUnlock(
+            target = active.target,
+            targetType = active.targetType,
+            durationMinutes = durationMinutes,
+            grantedBy = source,
+            reason = "Approved inside Muse app (challenge ${active.code})",
+            nowEpochMs = nowEpochMs
+        )
+    }
 
     @Synchronized
     fun addSchedule(schedule: BlockSchedule) {
@@ -359,6 +408,7 @@ class BlockPolicyStore(
                 put("dailyLimit", m.dailyUnlockLimit)
                 put("antiTamper", m.antiTamperArmed)
                 put("localApi", m.localApiEnabled)
+                put("museAppPkg", m.museAppPackage)
             })
         }
 
@@ -509,7 +559,8 @@ class BlockPolicyStore(
                 maxUnlockMinutes = mObj.optInt("maxUnlockMin", 30),
                 dailyUnlockLimit = mObj.optInt("dailyLimit", 5),
                 antiTamperArmed = mObj.optBoolean("antiTamper", false),
-                localApiEnabled = mObj.optBoolean("localApi", true)
+                localApiEnabled = mObj.optBoolean("localApi", true),
+                museAppPackage = mObj.optString("museAppPkg", "")
             )
         } else {
             MuseConfig(sharedSecretHex = MuseCrypto.generateSecretHex())

@@ -1,7 +1,11 @@
 package com.blockbuddy.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -57,6 +61,7 @@ import com.blockbuddy.engine.MuseMessage
 import com.blockbuddy.engine.MuseReply
 import com.blockbuddy.model.TargetType
 import com.blockbuddy.model.UnlockGrantResult
+import com.blockbuddy.service.MuseAppVerdictParser
 import com.blockbuddy.service.UnlockExpiryReceiver
 import com.blockbuddy.ui.theme.AmberWarning
 import com.blockbuddy.ui.theme.BlockBuddyTheme
@@ -77,8 +82,8 @@ import kotlinx.coroutines.withContext
  * Full-screen lock shield displayed immediately when a blocked app or website is accessed.
  *
  * - For 18+/Adult blocks: NO bypass, NO Muse chat, NO mercy.
- * - For Schedule/Timer blocks: Inline local Muse Gatekeeper with live denial cooldowns and
- *   daily unlock budget display (plus external Muse IPC / HTTP API support).
+ * - For Schedule/Timer blocks: Launches the user's linked Muse app with a single-use challenge
+ *   token (auto-unlocks the instant Muse approves!) or offers the built-in local Muse chat.
  */
 class BlockOverlayActivity : ComponentActivity() {
 
@@ -101,6 +106,7 @@ class BlockOverlayActivity : ComponentActivity() {
         val isPermanentAdult = intent.getBooleanExtra(EXTRA_IS_PERMANENT_ADULT, false)
         val reasonTitle = intent.getStringExtra(EXTRA_REASON_TITLE) ?: "Blocked"
         val reasonDetail = intent.getStringExtra(EXTRA_REASON_DETAIL) ?: "Protected by BlockBuddy."
+        val linkedMusePkg = BlockBuddyApp.instance.policyStore.currentSnapshot().museConfig.museAppPackage
 
         setContent {
             BlockBuddyTheme {
@@ -110,6 +116,7 @@ class BlockOverlayActivity : ComponentActivity() {
                     isPermanentAdult = isPermanentAdult,
                     reasonTitle = reasonTitle,
                     reasonDetail = reasonDetail,
+                    linkedMusePackage = linkedMusePkg,
                     onGoHome = {
                         val home = Intent(Intent.ACTION_MAIN).apply {
                             addCategory(Intent.CATEGORY_HOME)
@@ -117,6 +124,37 @@ class BlockOverlayActivity : ComponentActivity() {
                         }
                         startActivity(home)
                         finish()
+                    },
+                    onOpenMuseApp = {
+                        val app = BlockBuddyApp.instance
+                        val cfg = app.policyStore.currentSnapshot().museConfig
+                        val challenge = app.policyStore.createMuseChallenge(target, targetType)
+                        val prompt = MuseAppVerdictParser.buildPromptForMuseApp(
+                            target = target,
+                            lockContext = reasonTitle,
+                            challengeCode = challenge.code,
+                            maxMinutes = cfg.maxUnlockMinutes
+                        )
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("BlockBuddy Muse Prompt", prompt))
+
+                        val launch = packageManager.getLaunchIntentForPackage(cfg.museAppPackage)
+                        if (launch != null) {
+                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            Toast.makeText(
+                                this@BlockOverlayActivity,
+                                "Prompt copied (${challenge.code})! Paste in Muse — unlocks automatically once Muse approves.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            startActivity(launch)
+                            finish()
+                        } else {
+                            Toast.makeText(
+                                this@BlockOverlayActivity,
+                                "Linked Muse app not found. Re-link it in BlockBuddy -> Muse AI tab.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     },
                     onUnlockGranted = { durationMinutes, summaryReason ->
                         val app = BlockBuddyApp.instance
@@ -166,7 +204,9 @@ private fun BlockShieldScreen(
     isPermanentAdult: Boolean,
     reasonTitle: String,
     reasonDetail: String,
+    linkedMusePackage: String,
     onGoHome: () -> Unit,
+    onOpenMuseApp: () -> Unit,
     onUnlockGranted: (Int, String) -> String?
 ) {
     val gatekeeper = remember { MuseGatekeeper() }
@@ -278,20 +318,45 @@ private fun BlockShieldScreen(
                 if (!showMuseChat) {
                     Spacer(modifier = Modifier.weight(1f))
 
-                    Button(
-                        onClick = { showMuseChat = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = MuseViolet),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text("Convince Muse to Unlock ($remainingBudget/$dailyLimit left today)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    if (linkedMusePackage.isNotBlank()) {
+                        Button(
+                            onClick = onOpenMuseApp,
+                            colors = ButtonDefaults.buttonColors(containerColor = MuseViolet),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Open Muse App to Unlock ($remainingBudget/$dailyLimit left)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        OutlinedButton(
+                            onClick = { showMuseChat = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Or Use Built-in Local Muse", color = MuseViolet)
+                        }
+                    } else {
+                        Button(
+                            onClick = { showMuseChat = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = MuseViolet),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Convince Muse to Unlock ($remainingBudget/$dailyLimit left today)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "External AI assistants (Muse) can also trigger signed unlocks via IPC, Deep Link, or 127.0.0.1:48271.",
+                        text = if (linkedMusePackage.isNotBlank()) {
+                            "Copies a single-use challenge prompt & opens your Muse app. Unlocks automatically the moment Muse approves."
+                        } else {
+                            "Tip: Link your installed Muse app in BlockBuddy -> Muse AI tab to unlock directly from your Muse app."
+                        },
                         fontSize = 12.sp,
                         color = TextSecondary,
                         textAlign = TextAlign.Center

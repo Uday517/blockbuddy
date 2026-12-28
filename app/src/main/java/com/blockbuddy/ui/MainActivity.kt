@@ -289,7 +289,7 @@ private fun MainDashboard() {
                     }
                 )
                 2 -> TimersTab(snapshot = snapshot, installedApps = installedApps)
-                3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog)
+                3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog, installedApps = installedApps)
             }
         }
     }
@@ -925,7 +925,8 @@ private fun TimersTab(
 @Composable
 private fun MuseConfigTab(
     snapshot: BlockPolicySnapshot,
-    auditLog: List<MuseAuditEntry>
+    auditLog: List<MuseAuditEntry>,
+    installedApps: List<InstalledAppInfo>
 ) {
     val context = LocalContext.current
     val app = BlockBuddyApp.instance
@@ -933,11 +934,17 @@ private fun MuseConfigTab(
     val scope = rememberCoroutineScope()
     val gatekeeper = remember { MuseGatekeeper() }
 
+    var showMuseAppPicker by remember { mutableStateOf(false) }
     var revealSecret by remember { mutableStateOf(false) }
     var endpointText by remember(config.localLlmEndpoint) { mutableStateOf(config.localLlmEndpoint) }
     var modelText by remember(config.localLlmModel) { mutableStateOf(config.localLlmModel) }
     var llmTestResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     val dateFmt = remember { SimpleDateFormat("MMM dd HH:mm", Locale.getDefault()) }
+
+    val linkedMuseLabel = remember(config.museAppPackage, installedApps) {
+        if (config.museAppPackage.isBlank()) null
+        else installedApps.find { it.packageName == config.museAppPackage }?.label ?: config.museAppPackage
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -948,10 +955,65 @@ private fun MuseConfigTab(
         item {
             Text("Muse AI Gatekeeper", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
             Text(
-                "100% local unlock authority via Broadcast IPC, Deep Link, or Localhost HTTP (127.0.0.1:${LocalMuseHttpServer.DEFAULT_PORT}).",
+                "Link your installed Muse app so only Muse can trigger unlocks during active schedules & timers.",
                 fontSize = 12.sp,
                 color = TextSecondary
             )
+        }
+
+        // Link Installed Muse App (Works with ANY Muse app on the phone!)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1633)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Your Installed Muse App", color = MuseViolet, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        if (linkedMuseLabel != null) {
+                            Surface(color = EmeraldPrimary.copy(alpha = 0.2f), shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    "LINKED",
+                                    color = EmeraldPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (linkedMuseLabel != null) {
+                            "$linkedMuseLabel (${config.museAppPackage})"
+                        } else {
+                            "Not linked yet. Pick your Muse app so BlockBuddy opens it on lock screens and auto-unlocks the moment Muse approves your challenge code."
+                        },
+                        color = TextPrimary,
+                        fontSize = 13.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { showMuseAppPicker = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = MuseViolet)
+                        ) {
+                            Text(if (linkedMuseLabel != null) "Change Muse App" else "Pick Muse App", color = Color.White)
+                        }
+                        if (linkedMuseLabel != null) {
+                            OutlinedButton(onClick = {
+                                app.policyStore.updateMuseConfig({ it.copy(museAppPackage = "") }, app.blockEngine)
+                                Toast.makeText(context, "Unlinked Muse app", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Unlink")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Local Muse HTTP Bridge Toggle
@@ -1192,6 +1254,69 @@ private fun MuseConfigTab(
             }
         }
     }
+
+    if (showMuseAppPicker) {
+        SingleAppPickerDialog(
+            title = "Select Your Muse App",
+            installedApps = installedApps,
+            onDismiss = { showMuseAppPicker = false },
+            onSelect = { chosen ->
+                app.policyStore.updateMuseConfig({ it.copy(museAppPackage = chosen.packageName) }, app.blockEngine)
+                Toast.makeText(context, "Linked ${chosen.label} as your Muse app!", Toast.LENGTH_SHORT).show()
+                showMuseAppPicker = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun SingleAppPickerDialog(
+    title: String,
+    installedApps: List<InstalledAppInfo>,
+    onDismiss: () -> Unit,
+    onSelect: (InstalledAppInfo) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, installedApps) {
+        if (query.isBlank()) installedApps
+        else installedApps.filter {
+            it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(modifier = Modifier.height(360.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search Muse or AI assistant...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(filtered, key = { it.packageName }) { appInfo ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(appInfo) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp)
+                        ) {
+                            Text(appInfo.label, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(appInfo.packageName, color = TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -5,9 +5,11 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import com.blockbuddy.BlockBuddyApp
 import com.blockbuddy.model.BlockDecision
 import com.blockbuddy.model.TargetType
+import com.blockbuddy.model.UnlockGrantResult
 import com.blockbuddy.ui.BlockOverlayActivity
 import java.lang.ref.WeakReference
 import java.util.Locale
@@ -18,6 +20,7 @@ import java.util.Locale
  * Enhancements:
  * - Multi-window / split-screen aware (checks both event package and active window root package).
  * - Zero overhead on non-browser content changes (immediate fast-path return).
+ * - Watches the user's linked Muse app ONLY when a single-use unlock challenge is active (0% idle cost).
  * - Hardened Anti-Tamper Settings Guard: blocks Force Stop, Uninstall, Clear Data,
  *   Accessibility disable, Device Admin disable, VPN disconnect, Private DNS, Date & Time clock
  *   tampering, and browser internal flags (chrome://flags, about:config).
@@ -29,6 +32,7 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
     private var currentForegroundPackage: String = ""
 
     private var lastBrowserScanElapsedMs: Long = 0L
+    private var lastMuseScanElapsedMs: Long = 0L
     private var lastBlockedOverlayElapsedMs: Long = 0L
     private var lastInspectedUrl: String = ""
 
@@ -66,6 +70,8 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
 
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
                 inspectBrowserUrl(pkg, force = true)
+            } else {
+                checkMuseAppVerdictIfPending(pkg)
             }
             return
         }
@@ -75,6 +81,8 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
                 inspectBrowserUrl(pkg, force = false)
             } else if (pkg == SETTINGS_PACKAGE || pkg == PACKAGE_INSTALLER) {
                 checkSettingsAntiTamper()
+            } else {
+                checkMuseAppVerdictIfPending(pkg)
             }
         }
     }
@@ -253,6 +261,71 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
             }
         }
         startActivity(intent)
+    }
+
+    /**
+     * Watches the user's linked Muse app ONLY when a single-use challenge is active.
+     * Skips EditText input fields so the user cannot self-type the approval token.
+     */
+    private fun checkMuseAppVerdictIfPending(pkg: String) {
+        val app = BlockBuddyApp.instance
+        val challenge = app.policyStore.getActiveChallenge() ?: return
+        val museConfig = app.policyStore.currentSnapshot().museConfig
+        val linkedMusePkg = museConfig.museAppPackage
+        if (linkedMusePkg.isBlank() || pkg != linkedMusePkg) return
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - lastMuseScanElapsedMs < 350L) return
+        lastMuseScanElapsedMs = nowElapsed
+
+        val root = rootInActiveWindow ?: return
+        val nonInputTexts = collectNonEditableTexts(root, maxNodes = 70)
+        val approvedMins = MuseAppVerdictParser.extractApprovedMinutes(
+            screenTextNodes = nonInputTexts,
+            expectedCode = challenge.code,
+            maxMinutes = museConfig.maxUnlockMinutes
+        ) ?: return
+
+        val res = app.policyStore.consumeMuseChallenge(
+            expectedCode = challenge.code,
+            durationMinutes = approvedMins,
+            source = "Muse App ($linkedMusePkg)"
+        )
+
+        if (res is UnlockGrantResult.Granted) {
+            UnlockExpiryReceiver.scheduleExpiry(this, res.grant.id, res.grant.expiresAtEpochMs)
+            Toast.makeText(
+                this,
+                "Muse unlocked ${res.grant.target} for ${approvedMins}m!",
+                Toast.LENGTH_LONG
+            ).show()
+            if (res.grant.targetType == TargetType.APP) {
+                packageManager.getLaunchIntentForPackage(res.grant.target)?.let { launch ->
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launch)
+                }
+            }
+        }
+    }
+
+    private fun collectNonEditableTexts(root: AccessibilityNodeInfo, maxNodes: Int): List<String> {
+        val result = ArrayList<String>(32)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < maxNodes) {
+            val node = queue.removeFirst()
+            visited++
+            val cls = node.className?.toString().orEmpty()
+            val isInputField = node.isEditable || cls.endsWith("EditText")
+            if (!isInputField) {
+                node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { result.add(it) }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return result
     }
 
     companion object {

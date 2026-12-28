@@ -67,7 +67,16 @@ data class MuseConfig(
     val maxUnlockMinutes: Int = 30,
     val dailyUnlockLimit: Int = 5,
     val antiTamperArmed: Boolean = false,
-    val localApiEnabled: Boolean = true
+    val localApiEnabled: Boolean = true,
+    val museAppPackage: String = ""
+)
+
+data class PendingMuseChallenge(
+    val code: String,
+    val target: String,
+    val targetType: TargetType,
+    val createdAtEpochMs: Long,
+    val expiresAtEpochMs: Long
 )
 
 data class BlockPolicySnapshot(
