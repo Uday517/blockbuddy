@@ -68,7 +68,9 @@ data class MuseConfig(
     val dailyUnlockLimit: Int = 5,
     val antiTamperArmed: Boolean = false,
     val localApiEnabled: Boolean = true,
-    val museAppPackage: String = ""
+    val museAppPackage: String = "",
+    val vpnBypassPackages: Set<String> = emptySet(),
+    val discreetMode: Boolean = false
 )
 
 data class PendingMuseChallenge(

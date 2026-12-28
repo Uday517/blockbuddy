@@ -409,6 +409,8 @@ class BlockPolicyStore(
                 put("antiTamper", m.antiTamperArmed)
                 put("localApi", m.localApiEnabled)
                 put("museAppPkg", m.museAppPackage)
+                put("vpnBypass", JSONArray(m.vpnBypassPackages.toList()))
+                put("discreetMode", m.discreetMode)
             })
         }
 
@@ -560,7 +562,9 @@ class BlockPolicyStore(
                 dailyUnlockLimit = mObj.optInt("dailyLimit", 5),
                 antiTamperArmed = mObj.optBoolean("antiTamper", false),
                 localApiEnabled = mObj.optBoolean("localApi", true),
-                museAppPackage = mObj.optString("museAppPkg", "")
+                museAppPackage = mObj.optString("museAppPkg", ""),
+                vpnBypassPackages = mObj.optJSONArray("vpnBypass").toStringSet(),
+                discreetMode = mObj.optBoolean("discreetMode", false)
             )
         } else {
             MuseConfig(sharedSecretHex = MuseCrypto.generateSecretHex())

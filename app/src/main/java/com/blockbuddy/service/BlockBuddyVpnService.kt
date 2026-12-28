@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -24,18 +26,21 @@ import java.net.InetAddress
 import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Ultra-low-battery Dual-Stack (IPv4 + IPv6) DNS-Only Local VPN Service.
+ * Ultra-low-battery, zero-breakage Dual-Stack (IPv4 + IPv6) DNS-Only Local VPN Service.
  *
- * Performance & Battery Architecture:
- * - Routes ONLY virtual DNS IPs (10.215.173.2/32 and fd00:1:fd00:1:fd00:1:fd00:2/128) through TUN.
- *   Normal HTTPS/video/messaging traffic NEVER enters TUN (0% proxy overhead).
- * - 1,024-entry LRU DNS Cache honoring real upstream RR TTLs (60s–600s) answers repeat lookups
- *   in <0.1ms from RAM with ZERO Wi-Fi/5G radio wakeups.
- * - 2 lightweight background forwarder workers each own ONE persistent protect()-ed DatagramSocket
- *   and ONE reusable 1500-byte receive buffer (eliminating 99% of socket syscalls and GC churn).
- * - Blocks IPv6 DNS leaks and browser DoH bootstrap domains (use-application-dns.net, dns.google).
+ * Network Compatibility & Stealth Guarantees:
+ * - Routes ONLY virtual DNS IPs (10.215.173.2/32 & fd00:...::2/128) — never 0.0.0.0/0.
+ * - Marks VPN as unmetered (setMetered(false)) on Android 10+ so Play Store / Photos / backups
+ *   never mistakenly throttle.
+ * - Excludes captive-portal login, Indian UPI/banking apps, and user-chosen non-browser apps via
+ *   addDisallowedApplication() so they never see TRANSPORT_VPN or break.
+ * - Zero-polling ConnectivityManager.NetworkCallback immediately resets worker sockets on
+ *   Wi-Fi <-> 5G handoffs (no 2-second timeout stall).
+ * - Triple-redundant Cloudflare for Families upstreams: 1.1.1.3, 1.0.0.3, and IPv6 2606:4700:4700::1113.
+ * - 1,024-entry LRU DNS cache honoring real upstream RR TTLs (60–600s) for <0.1ms RAM responses.
  */
 class BlockBuddyVpnService : VpnService() {
 
@@ -59,18 +64,30 @@ class BlockBuddyVpnService : VpnService() {
     )
 
     private val forwardQueue = LinkedBlockingQueue<ForwardTask>(128)
-    private val workerThreads = ArrayList<Thread>(2)
+    private val workerThreads = ArrayList<Thread>(WORKER_COUNT)
+    private val networkGeneration = AtomicInteger(0)
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var readerThread: Thread? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val running = AtomicBoolean(false)
     private val writeLock = Any()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopVpn()
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopVpn()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_RESTART -> {
+                if (running.get()) {
+                    stopVpn()
+                    startForeground(NOTIFICATION_ID, buildNotification())
+                    startVpn()
+                }
+                return START_STICKY
+            }
         }
 
         if (!running.get()) {
@@ -102,9 +119,20 @@ class BlockBuddyVpnService : VpnService() {
             .addDnsServer(VIRTUAL_DNS_IPV6)
             .addRoute(VIRTUAL_DNS_IPV6, 128)
 
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (_: Exception) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Prevent apps (Play Store, Photos, WhatsApp backups) from treating VPN as metered
+            builder.setMetered(false)
+        }
+
+        // Exclude self, captive portals, Indian UPI/banking apps, and user non-browser bypass list
+        val userBypass = BlockBuddyApp.instance.policyStore.currentSnapshot().museConfig.vpnBypassPackages
+        val bypassPackages = VpnBypassPolicy.resolveEffectiveBypassPackages(packageName, userBypass)
+        for (pkg in bypassPackages) {
+            try {
+                builder.addDisallowedApplication(pkg)
+            } catch (_: Exception) {
+                // Package not installed on this device — safe to skip
+            }
         }
 
         val tun = builder.establish() ?: run {
@@ -115,17 +143,20 @@ class BlockBuddyVpnService : VpnService() {
         vpnInterface = tun
         running.set(true)
         isRunning.set(true)
+        registerNetworkHandoffCallback()
 
         val output = FileOutputStream(tun.fileDescriptor)
-        val primaryUpstream = InetAddress.getByName(UPSTREAM_DNS_PRIMARY)
-        val secondaryUpstream = InetAddress.getByName(UPSTREAM_DNS_SECONDARY)
+        val upstreams = listOfNotNull(
+            runCatching { InetAddress.getByName(UPSTREAM_DNS_IPV4_PRIMARY) }.getOrNull(),
+            runCatching { InetAddress.getByName(UPSTREAM_DNS_IPV4_SECONDARY) }.getOrNull(),
+            runCatching { InetAddress.getByName(UPSTREAM_DNS_IPV6_FALLBACK) }.getOrNull()
+        )
 
-        // Start 2 ultra-lightweight forwarder workers with persistent protected sockets & reused buffers
         workerThreads.clear()
         repeat(WORKER_COUNT) { idx ->
             val t = Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                runForwardWorker(output, primaryUpstream, secondaryUpstream)
+                runForwardWorker(output, upstreams)
             }, "BlockBuddy-DNS-W$idx").apply {
                 isDaemon = true
                 start()
@@ -140,6 +171,35 @@ class BlockBuddyVpnService : VpnService() {
             isDaemon = true
             start()
         }
+    }
+
+    private fun registerNetworkHandoffCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    networkGeneration.incrementAndGet()
+                }
+
+                override fun onLost(network: Network) {
+                    networkGeneration.incrementAndGet()
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkHandoffCallback() {
+        networkCallback?.let { cb ->
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
     }
 
     private fun runDnsLoop(tun: ParcelFileDescriptor, output: FileOutputStream) {
@@ -208,11 +268,11 @@ class BlockBuddyVpnService : VpnService() {
 
     private fun runForwardWorker(
         output: FileOutputStream,
-        primary: InetAddress,
-        secondary: InetAddress
+        upstreams: List<InetAddress>
     ) {
         val respBuf = ByteArray(1500)
         var socket: DatagramSocket? = null
+        var socketGen = -1
 
         try {
             while (running.get()) {
@@ -222,17 +282,28 @@ class BlockBuddyVpnService : VpnService() {
                     break
                 }
 
+                // Instant Wi-Fi <-> 5G socket reset on network handoff
+                val currentGen = networkGeneration.get()
+                if (socket != null && socketGen != currentGen) {
+                    try {
+                        socket.close()
+                    } catch (_: Exception) {
+                    }
+                    socket = null
+                }
+
                 val parsed = task.parsed
                 val dnsQuery = task.requestPacket.copyOfRange(parsed.dnsOffset, parsed.dnsOffset + parsed.dnsLength)
                 var succeeded = false
 
-                for (upstream in arrayOf(primary, secondary)) {
+                for (upstream in upstreams) {
                     try {
                         if (socket == null || socket.isClosed) {
                             socket = DatagramSocket().apply {
                                 protect(this)
                                 soTimeout = 2000
                             }
+                            socketGen = networkGeneration.get()
                         }
                         socket.send(DatagramPacket(dnsQuery, dnsQuery.size, upstream, 53))
                         val respPacket = DatagramPacket(respBuf, respBuf.size)
@@ -255,7 +326,6 @@ class BlockBuddyVpnService : VpnService() {
                         succeeded = true
                         break
                     } catch (_: Exception) {
-                        // Reset broken socket so next attempt uses a fresh protected socket
                         try {
                             socket?.close()
                         } catch (_: Exception) {
@@ -290,6 +360,7 @@ class BlockBuddyVpnService : VpnService() {
     private fun stopVpn() {
         running.set(false)
         isRunning.set(false)
+        unregisterNetworkHandoffCallback()
         dnsCache.clear()
         forwardQueue.clear()
         try {
@@ -328,7 +399,7 @@ class BlockBuddyVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield)
             .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText("IPv4+IPv6 DNS Shield • 1024-Entry Cache • 0% Traffic Proxy")
+            .setContentText("Silent DNS Shield • UPI/Banking Bypass • 0% Traffic Proxy")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -339,14 +410,16 @@ class BlockBuddyVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.blockbuddy.vpn.START"
         const val ACTION_STOP = "com.blockbuddy.vpn.STOP"
+        const val ACTION_RESTART = "com.blockbuddy.vpn.RESTART"
 
         private const val LOCAL_TUN_IPV4 = "10.215.173.1"
         private const val VIRTUAL_DNS_IPV4 = "10.215.173.2"
         private const val LOCAL_TUN_IPV6 = "fd00:1:fd00:1:fd00:1:fd00:1"
         private const val VIRTUAL_DNS_IPV6 = "fd00:1:fd00:1:fd00:1:fd00:2"
 
-        private const val UPSTREAM_DNS_PRIMARY = "1.1.1.3"
-        private const val UPSTREAM_DNS_SECONDARY = "1.0.0.3"
+        private const val UPSTREAM_DNS_IPV4_PRIMARY = "1.1.1.3"
+        private const val UPSTREAM_DNS_IPV4_SECONDARY = "1.0.0.3"
+        private const val UPSTREAM_DNS_IPV6_FALLBACK = "2606:4700:4700::1113"
         private const val MAX_CACHE_ENTRIES = 1024
         private const val WORKER_COUNT = 2
 
@@ -379,6 +452,18 @@ class BlockBuddyVpnService : VpnService() {
         fun start(context: Context) {
             val intent = Intent(context, BlockBuddyVpnService::class.java).apply {
                 action = ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun restartIfRunning(context: Context) {
+            if (!isRunning.get()) return
+            val intent = Intent(context, BlockBuddyVpnService::class.java).apply {
+                action = ACTION_RESTART
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

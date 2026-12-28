@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -104,6 +105,7 @@ import com.blockbuddy.security.BlockBuddyDeviceAdminReceiver
 import com.blockbuddy.security.MuseCrypto
 import com.blockbuddy.service.BlockBuddyAccessibilityService
 import com.blockbuddy.service.BlockBuddyVpnService
+import com.blockbuddy.service.BrowserUrlExtractor
 import com.blockbuddy.service.LocalMuseHttpServer
 import com.blockbuddy.service.UnlockExpiryReceiver
 import com.blockbuddy.ui.theme.AmberWarning
@@ -272,6 +274,7 @@ private fun MainDashboard() {
                 0 -> ShieldOverviewTab(
                     snapshot = snapshot,
                     stats = stats,
+                    installedApps = installedApps,
                     onStartVpn = {
                         val prep = VpnService.prepare(context)
                         if (prep != null) {
@@ -322,6 +325,7 @@ private fun MainDashboard() {
 private fun ShieldOverviewTab(
     snapshot: BlockPolicySnapshot,
     stats: ShieldStats,
+    installedApps: List<InstalledAppInfo>,
     onStartVpn: () -> Unit
 ) {
     val context = LocalContext.current
@@ -337,6 +341,7 @@ private fun ShieldOverviewTab(
 
     var testDomainInput by remember { mutableStateOf("") }
     var testResultText by remember { mutableStateOf<String?>(null) }
+    var showVpnBypassPicker by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -635,7 +640,110 @@ private fun ShieldOverviewTab(
                 }
             }
         }
+
+        // VPN Bypass List (Banking / UPI / Games — strictly excludes browsers)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("VPN Bypass (UPI / Banking)", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Indian UPI, major banks & captive portals auto-bypassed + ${snapshot.museConfig.vpnBypassPackages.size} custom. Browsers never bypassed.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(onClick = { showVpnBypassPicker = true }) {
+                        Text("Manage", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Discreet Mode (Disguise launcher icon/name as "System Guard")
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Discreet Mode (\"System Guard\")", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Disguises BlockBuddy's home-screen name as \"System Guard\" to stay below the radar.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = snapshot.museConfig.discreetMode,
+                        onCheckedChange = { enabled ->
+                            app.policyStore.updateMuseConfig({ it.copy(discreetMode = enabled) }, app.blockEngine)
+                            applyDiscreetLauncherMode(context, enabled)
+                            Toast.makeText(
+                                context,
+                                if (enabled) "Discreet Mode ON: Launcher renamed to \"System Guard\""
+                                else "Discreet Mode OFF: Launcher restored to \"BlockBuddy\"",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
+            }
+        }
     }
+
+    if (showVpnBypassPicker) {
+        val nonBrowserApps = remember(installedApps) {
+            installedApps.filterNot { BrowserUrlExtractor.isBrowserPackage(it.packageName) }
+        }
+        AppPickerDialog(
+            installedApps = nonBrowserApps,
+            initialSelection = snapshot.museConfig.vpnBypassPackages,
+            onDismiss = { showVpnBypassPicker = false },
+            onConfirm = { chosen ->
+                val filtered = chosen.filterNot { BrowserUrlExtractor.isBrowserPackage(it) }.toSet()
+                app.policyStore.updateMuseConfig({ it.copy(vpnBypassPackages = filtered) }, app.blockEngine)
+                BlockBuddyVpnService.restartIfRunning(context)
+                Toast.makeText(context, "Updated VPN bypass list (${filtered.size} custom apps)", Toast.LENGTH_SHORT).show()
+                showVpnBypassPicker = false
+            }
+        )
+    }
+}
+
+private fun applyDiscreetLauncherMode(context: Context, discreet: Boolean) {
+    val pm = context.packageManager
+    val defaultAlias = ComponentName(context.packageName, "com.blockbuddy.ui.DefaultLauncherAlias")
+    val discreetAlias = ComponentName(context.packageName, "com.blockbuddy.ui.DiscreetLauncherAlias")
+
+    pm.setComponentEnabledSetting(
+        discreetAlias,
+        if (discreet) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        PackageManager.DONT_KILL_APP
+    )
+    pm.setComponentEnabledSetting(
+        defaultAlias,
+        if (discreet) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+        PackageManager.DONT_KILL_APP
+    )
 }
 
 @Composable

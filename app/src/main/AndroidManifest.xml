@@ -40,10 +40,6 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.BlockBuddy">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- Deep link for local AI assistants (e.g., Muse) to trigger signed unlocks -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -54,6 +50,34 @@
                     android:scheme="blockbuddy" />
             </intent-filter>
         </activity>
+
+        <!-- Default Launcher Icon -->
+        <activity-alias
+            android:name=".ui.DefaultLauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_shield"
+            android:label="@string/app_name"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Discreet / Stealth Launcher Icon ("System Guard") -->
+        <activity-alias
+            android:name=".ui.DiscreetLauncherAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_shield"
+            android:label="System Guard"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Full-screen Block Shield + Built-in Local Muse Gatekeeper -->
         <activity
