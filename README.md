@@ -1,1 +1,108 @@
-# blockbuddy
+# BlockBuddy — Ultra-Low-Battery Local Android App & Website Blocker
+
+**BlockBuddy** is a 100% local, native Kotlin Android app & website blocker engineered for **near-zero battery drain**, **uncompromising permanent 18+/adult blocking**, and **AI-gated unlocks (Muse)** during active schedules and focus timers.
+
+---
+
+## Core Guarantees
+
+1. **Lowest Possible Battery Consumption (Native Kotlin, Zero Polling)**
+   - **Event-Driven Accessibility Service (`BlockBuddyAccessibilityService`)**: Zero background loops, zero `Handler.postDelayed` polling, zero wake locks. Ignores `TYPE_WINDOW_CONTENT_CHANGED` for all non-browser apps (0 ms overhead). Reads policy from an `AtomicReference<BlockPolicySnapshot>` with zero disk I/O on the hot path.
+   - **DNS-Only Local VPN (`BlockBuddyVpnService`)**: Routes **only** the virtual DNS IP (`10.215.173.2/32`) through TUN — **never** `0.0.0.0/0`. All normal HTTPS, video, messaging, and app traffic bypasses the VPN at native kernel speed with 0% proxy battery drain. Blocked domains receive a synthesized local `NXDOMAIN` in `<1 ms`.
+   - **Single-Shot Re-Lock Alarm (`UnlockExpiryReceiver`)**: Zero timers when idle; schedules a single exact `AlarmManager` wakeup only when a temporary Muse unlock is actively counting down.
+
+2. **Permanent 18+ / Porn Shield ("No Mercy")**
+   - Indefinite 24/7 enforcement with **no schedule, no toggle, and no Muse unlock possible**.
+   - Four defense-in-depth layers across **all browsers**:
+     1. Curated built-in adult domain suffix blocklist (`app/src/main/assets/adult_domains.txt` — blocks all subdomains like `m.`, `www.`, `cdn.`).
+     2. Adult TLD blocking (`.xxx`, `.porn`, `.sex`, `.adult`, `.webcam`, `.cam`).
+     3. Browser address-bar URL & search-query heuristics across 30+ Android browsers (Chrome, Brave, Firefox, Edge, Samsung Internet, Opera, Vivaldi, DuckDuckGo, Kiwi, Cromite, Tor, etc.).
+     4. Cloudflare for Families upstream DNS (`1.1.1.3` / `1.0.0.3`) inside the local DNS VPN.
+
+3. **Tamper-Locked Schedules & Focus Timers**
+   - Supports same-day (e.g. `08:00 – 23:00`), 24-hour, and overnight schedules (e.g. `22:00 – 06:00`) for both **installed apps** and **websites** (e.g. `x.com`, `twitter.com`, `instagram.com`, `reddit.com`, `tiktok.com`).
+   - Active schedules and running Focus Timers **cannot be edited, disabled, or deleted** from the UI while enforcing.
+   - Optional **Device Admin** uninstall protection and **Anti-Tamper Settings Guard** (blocks Force Stop, Accessibility disable, and Private DNS tampering in Android Settings).
+
+4. **Muse AI-Only Unlocks (100% Local)**
+   - When a schedule (e.g. `08:00 – 23:00` at `19:00`) or timer is active, blocked apps and websites can **only** be temporarily unlocked by convincing **Muse**:
+     - **Built-in Local Muse Gatekeeper** right on the block shield screen (strict Socratic offline engine out of the box, or optionally wired to a local on-device LLM on `http://127.0.0.1:<port>` such as Ollama / llama.cpp / Termux).
+     - **External AI Assistant IPC Bridge (`MuseBridgeReceiver` & `blockbuddy://muse/unlock`)** authenticated with **HMAC-SHA256**, ±120s timestamp window, and single-use nonce replay protection.
+
+---
+
+## External AI Assistant (Muse) Integration
+
+Copy your generated **Shared Secret** from the **Muse AI** tab in BlockBuddy.
+
+### Signature Formula
+
+```text
+payload   = "<lowercase_target>|<duration_minutes>|<unix_timestamp_sec>|<unique_nonce>"
+signature = HMAC_SHA256_HEX(shared_secret_hex, payload)
+```
+
+### Trigger via Android Broadcast Intent (Termux / Tasker / External Muse App)
+
+```bash
+# Example Python snippet to trigger a 10-minute unlock for X (com.twitter.android)
+python3 - <<'EOF'
+import hashlib, hmac, subprocess, time, uuid
+
+SECRET = "PASTE_YOUR_SHARED_SECRET_HEX"
+TARGET = "com.twitter.android"   # or "x.com"
+TYPE   = "APP"                   # or "DOMAIN"
+MINS   = 10
+TS     = int(time.time())
+NONCE  = uuid.uuid4().hex[:12]
+REASON = "Urgent client DM reply"
+
+payload = f"{TARGET.lower()}|{MINS}|{TS}|{NONCE}".encode()
+sig = hmac.new(SECRET.encode(), payload, hashlib.sha256).hexdigest()
+
+subprocess.run([
+    "am", "broadcast",
+    "-a", "com.blockbuddy.action.MUSE_UNLOCK",
+    "-n", "com.blockbuddy/.service.MuseBridgeReceiver",
+    "--es", "target", TARGET,
+    "--es", "target_type", TYPE,
+    "--ei", "duration_minutes", str(MINS),
+    "--el", "timestamp", str(TS),
+    "--es", "nonce", NONCE,
+    "--es", "signature", sig,
+    "--es", "reason", REASON,
+    "--es", "assistant_name", "Muse",
+    "--ez", "launch_after", "true",
+], check=True)
+EOF
+```
+
+### Trigger via Deep Link
+
+```text
+blockbuddy://muse/unlock?target=x.com&type=DOMAIN&duration=10&ts=1735420000&nonce=abc12345&sig=<hmac_hex>&reason=Urgent+work+link
+```
+
+> **Note:** Even with a valid HMAC-SHA256 signature from Muse, any 18+/adult domain or app is **hard-rejected** with `PERMANENT_ADULT_BLOCK`.
+
+---
+
+## Building & Installing
+
+```bash
+# Run unit tests
+./gradlew testDebugUnitTest
+
+# Build debug APK
+./gradlew assembleDebug
+
+# Install via ADB
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+### First-Time Device Setup (1 minute)
+1. Open **BlockBuddy** → **Shield** tab.
+2. Enable **App & Browser URL Shield** (Accessibility Service).
+3. Tap **Start** on **Local DNS-Only VPN Shield**.
+4. Tap **Activate** on **Uninstall Protection (Device Admin)** and **Allow** on **Battery Unrestricted**.
+5. Configure your schedules (e.g. `08:00 – 23:00`) on the **Schedules** tab, then arm **Anti-Tamper Settings Guard**.

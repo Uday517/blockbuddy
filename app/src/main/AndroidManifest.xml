@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Inspect installed apps so the user can choose which apps to schedule-block -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- Local DNS-only VPN for system-wide website blocking across all browsers -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Auto-restart protection after device reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Single-shot exact alarm ONLY when a temporary Muse unlock expires -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- Foreground notification for persistent DNS shield on Android 13+ -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Optional battery optimization exemption so Android doesn't kill the shield -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <application
+        android:name=".BlockBuddyApp"
+        android:allowBackup="false"
+        android:icon="@drawable/ic_shield"
+        android:label="@string/app_name"
+        android:roundIcon="@drawable/ic_shield"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.BlockBuddy"
+        android:usesCleartextTraffic="true">
+
+        <!-- Main Dashboard -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.BlockBuddy">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Deep link for local AI assistants (e.g., Muse) to trigger signed unlocks -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="muse"
+                    android:scheme="blockbuddy" />
+            </intent-filter>
+        </activity>
+
+        <!-- Full-screen Block Shield + Built-in Local Muse Gatekeeper -->
+        <activity
+            android:name=".ui.BlockOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:noHistory="false"
+            android:taskAffinity="com.blockbuddy.shield"
+            android:theme="@style/Theme.BlockBuddy"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Event-Driven, Zero-Polling Accessibility Service for App & Browser URL Blocking -->
+        <service
+            android:name=".service.BlockBuddyAccessibilityService"
+            android:exported="false"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Ultra-Low-Battery DNS-Only Local VPN Service -->
+        <service
+            android:name=".service.BlockBuddyVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local DNS-only content filter VPN for blocking adult and scheduled distraction websites" />
+        </service>
+
+        <!-- Device Admin to prevent effortless uninstall while protection is active -->
+        <receiver
+            android:name=".security.BlockBuddyDeviceAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin_policies" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- External AI Assistant (Muse) Signed Broadcast Bridge -->
+        <receiver
+            android:name=".service.MuseBridgeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.blockbuddy.action.MUSE_UNLOCK" />
+                <action android:name="com.blockbuddy.action.MUSE_STATUS" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Single-shot exact alarm receiver when a temporary Muse unlock expires -->
+        <receiver
+            android:name=".service.UnlockExpiryReceiver"
+            android:exported="false" />
+
+        <!-- Restore local DNS shield after reboot -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
