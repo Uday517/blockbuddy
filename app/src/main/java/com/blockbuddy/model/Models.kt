@@ -66,7 +66,8 @@ data class MuseConfig(
     val localLlmModel: String = "llama3.2",
     val maxUnlockMinutes: Int = 30,
     val dailyUnlockLimit: Int = 5,
-    val antiTamperArmed: Boolean = false
+    val antiTamperArmed: Boolean = false,
+    val localApiEnabled: Boolean = true
 )
 
 data class BlockPolicySnapshot(

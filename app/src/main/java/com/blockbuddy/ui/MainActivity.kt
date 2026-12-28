@@ -7,10 +7,8 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.net.VpnService
-import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -47,11 +45,14 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,7 +91,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blockbuddy.BlockBuddyApp
+import com.blockbuddy.data.ShieldStats
+import com.blockbuddy.engine.MuseGatekeeper
 import com.blockbuddy.engine.ScheduleEvaluator
+import com.blockbuddy.model.BlockDecision
 import com.blockbuddy.model.BlockPolicySnapshot
 import com.blockbuddy.model.BlockSchedule
 import com.blockbuddy.model.MuseAuditEntry
@@ -99,6 +104,7 @@ import com.blockbuddy.security.BlockBuddyDeviceAdminReceiver
 import com.blockbuddy.security.MuseCrypto
 import com.blockbuddy.service.BlockBuddyAccessibilityService
 import com.blockbuddy.service.BlockBuddyVpnService
+import com.blockbuddy.service.LocalMuseHttpServer
 import com.blockbuddy.service.UnlockExpiryReceiver
 import com.blockbuddy.ui.theme.AmberWarning
 import com.blockbuddy.ui.theme.BlockBuddyTheme
@@ -110,6 +116,9 @@ import com.blockbuddy.ui.theme.ObsidianSurface
 import com.blockbuddy.ui.theme.ObsidianSurfaceAlt
 import com.blockbuddy.ui.theme.TextPrimary
 import com.blockbuddy.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.time.ZonedDateTime
 import java.util.Date
@@ -138,10 +147,6 @@ class MainActivity : ComponentActivity() {
         handleMuseDeepLink(intent)
     }
 
-    /**
-     * Handles signed deep links from external AI assistants:
-     * blockbuddy://muse/unlock?target=x.com&type=DOMAIN&duration=10&ts=1735420000&nonce=abc123&sig=<hmac>&reason=...
-     */
     private fun handleMuseDeepLink(intent: Intent?) {
         val data: Uri = intent?.data ?: return
         if (data.scheme != "blockbuddy" || data.host != "muse" || data.path != "/unlock") return
@@ -193,8 +198,10 @@ private fun MainDashboard() {
     val app = BlockBuddyApp.instance
     val snapshot by app.policyStore.snapshotFlow.collectAsState()
     val auditLog by app.policyStore.auditLogFlow.collectAsState()
+    val stats by app.statsTracker.statsFlow.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var editingSchedule by remember { mutableStateOf<BlockSchedule?>(null) }
     var showCreateScheduleDialog by remember { mutableStateOf(false) }
 
     val installedApps = remember { loadInstalledApps(context) }
@@ -244,7 +251,10 @@ private fun MainDashboard() {
         floatingActionButton = {
             if (selectedTab == 1) {
                 FloatingActionButton(
-                    onClick = { showCreateScheduleDialog = true },
+                    onClick = {
+                        editingSchedule = null
+                        showCreateScheduleDialog = true
+                    },
                     containerColor = EmeraldPrimary,
                     contentColor = Color(0xFF042F2E)
                 ) {
@@ -261,6 +271,7 @@ private fun MainDashboard() {
             when (selectedTab) {
                 0 -> ShieldOverviewTab(
                     snapshot = snapshot,
+                    stats = stats,
                     onStartVpn = {
                         val prep = VpnService.prepare(context)
                         if (prep != null) {
@@ -270,7 +281,13 @@ private fun MainDashboard() {
                         }
                     }
                 )
-                1 -> SchedulesTab(snapshot = snapshot)
+                1 -> SchedulesTab(
+                    snapshot = snapshot,
+                    onEditSchedule = { sched ->
+                        editingSchedule = sched
+                        showCreateScheduleDialog = true
+                    }
+                )
                 2 -> TimersTab(snapshot = snapshot, installedApps = installedApps)
                 3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog)
             }
@@ -278,12 +295,24 @@ private fun MainDashboard() {
     }
 
     if (showCreateScheduleDialog) {
-        CreateScheduleDialog(
+        ScheduleEditorDialog(
+            initialSchedule = editingSchedule,
             installedApps = installedApps,
-            onDismiss = { showCreateScheduleDialog = false },
-            onSave = { schedule ->
-                app.policyStore.addSchedule(schedule)
+            onDismiss = {
                 showCreateScheduleDialog = false
+                editingSchedule = null
+            },
+            onSave = { schedule ->
+                if (editingSchedule == null) {
+                    app.policyStore.addSchedule(schedule)
+                } else {
+                    val ok = app.policyStore.updateSchedule(schedule)
+                    if (!ok) {
+                        Toast.makeText(context, "Schedule is active and cannot be edited!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                showCreateScheduleDialog = false
+                editingSchedule = null
             }
         )
     }
@@ -292,6 +321,7 @@ private fun MainDashboard() {
 @Composable
 private fun ShieldOverviewTab(
     snapshot: BlockPolicySnapshot,
+    stats: ShieldStats,
     onStartVpn: () -> Unit
 ) {
     val context = LocalContext.current
@@ -300,9 +330,13 @@ private fun ShieldOverviewTab(
     val vpnActive = BlockBuddyVpnService.isRunning.get()
     val deviceAdminActive = isDeviceAdminEnabled(context)
     val batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+    val guardsReady = listOf(accessibilityActive, vpnActive, deviceAdminActive, batteryUnrestricted).count { it }
     val nowMs = System.currentTimeMillis()
     val anyLockActive = app.blockEngine.isAnyScheduleOrTimerActive(snapshot, nowMs)
     val activeGrants = snapshot.grants.filter { it.expiresAtEpochMs > nowMs }
+
+    var testDomainInput by remember { mutableStateOf("") }
+    var testResultText by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -311,17 +345,28 @@ private fun ShieldOverviewTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text(
-                text = "BlockBuddy",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-            Text(
-                text = "100% Local • Zero-Polling • DNS-Only Shield",
-                fontSize = 13.sp,
-                color = TextSecondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("BlockBuddy", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("100% Local • IPv4+IPv6 DNS • Zero-Polling", fontSize = 12.sp, color = TextSecondary)
+                }
+                Surface(
+                    color = if (guardsReady == 4) EmeraldPrimary.copy(alpha = 0.2f) else AmberWarning.copy(alpha = 0.2f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (guardsReady == 4) "FORTRESS 4/4" else "SETUP $guardsReady/4",
+                        color = if (guardsReady == 4) EmeraldPrimary else AmberWarning,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
         // Permanent 18+ No-Mercy Banner (No toggle exists!)
@@ -350,12 +395,25 @@ private fun ShieldOverviewTab(
                             fontSize = 15.sp
                         )
                         Text(
-                            text = "Indefinite • All Browsers + DNS (1.1.1.3) • Cannot be disabled or unlocked by Muse.",
+                            text = "Indefinite • All Browsers + IPv4/IPv6 DNS (1.1.1.3) + DoH Guard • Zero Muse Bypass.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
                     }
                 }
+            }
+        }
+
+        // Live Telemetry Metrics Grid
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MetricTile("Apps Blocked", "${stats.appsBlocked}", EmeraldPrimary, Modifier.weight(1f))
+                MetricTile("Sites Blocked", "${stats.sitesBlocked}", MuseViolet, Modifier.weight(1f))
+                MetricTile("18+ Stopped", "${stats.adultBlocked}", CrimsonAlert, Modifier.weight(1f))
+                MetricTile("DNS Cache", "${stats.dnsCacheHitPercent}%", AmberWarning, Modifier.weight(1f))
             }
         }
 
@@ -439,16 +497,14 @@ private fun ShieldOverviewTab(
                 subtitle = "Event-driven Accessibility (0% polling)",
                 enabled = accessibilityActive,
                 actionLabel = "Enable",
-                onAction = {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
+                onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             )
         }
 
         item {
             EngineSetupRow(
-                title = "Local DNS-Only VPN Shield",
-                subtitle = "Blocks websites in ALL browsers (0% traffic proxy)",
+                title = "Dual-Stack DNS-Only VPN Shield",
+                subtitle = "IPv4+IPv6 DNS + DoH Guard + LRU Cache (0% traffic proxy)",
                 enabled = vpnActive,
                 actionLabel = "Start",
                 onAction = onStartVpn
@@ -507,7 +563,7 @@ private fun ShieldOverviewTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Anti-Tamper Settings Guard", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text(
-                            "Blocks Force Stop, Accessibility disable & Private DNS tampering in Android Settings.",
+                            "Blocks Force Stop, Clear Data, Date/Time clock hacks, Private DNS & chrome://flags.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
@@ -530,6 +586,71 @@ private fun ShieldOverviewTab(
                     )
                 }
             }
+        }
+
+        // Live Shield Verifier
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Live Shield Tester", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = testDomainInput,
+                            onValueChange = { testDomainInput = it },
+                            placeholder = { Text("e.g. x.com or pornhub.com", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val res = app.blockEngine.evaluateDomainOrUrl(testDomainInput, snapshot)
+                                testResultText = when (res) {
+                                    is BlockDecision.BlockedPermanentAdult -> "BLOCKED (18+ Permanent — No Mercy)"
+                                    is BlockDecision.BlockedBySchedule -> "BLOCKED by ${res.scheduleName} (${res.windowLabel})"
+                                    is BlockDecision.BlockedByTimer -> "BLOCKED by ${res.timerName}"
+                                    is BlockDecision.AllowedByMuseGrant -> "ALLOWED temporarily by ${res.grant.grantedBy}"
+                                    is BlockDecision.Allowed -> "ALLOWED right now"
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
+                        ) {
+                            Text("Test", color = Color(0xFF042F2E), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    testResultText?.let { verdict ->
+                        Text(
+                            text = verdict,
+                            color = if (verdict.startsWith("BLOCKED")) CrimsonAlert else EmeraldPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(value, color = accent, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(label, color = TextSecondary, fontSize = 10.sp)
         }
     }
 }
@@ -579,7 +700,10 @@ private fun EngineSetupRow(
 }
 
 @Composable
-private fun SchedulesTab(snapshot: BlockPolicySnapshot) {
+private fun SchedulesTab(
+    snapshot: BlockPolicySnapshot,
+    onEditSchedule: (BlockSchedule) -> Unit
+) {
     val context = LocalContext.current
     val app = BlockBuddyApp.instance
     val nowZdt = ZonedDateTime.now()
@@ -646,6 +770,9 @@ private fun SchedulesTab(snapshot: BlockPolicySnapshot) {
                                         }
                                     }
                                 )
+                                IconButton(onClick = { onEditSchedule(schedule) }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit", tint = TextSecondary)
+                                }
                                 IconButton(onClick = {
                                     val ok = app.policyStore.deleteSchedule(schedule.id)
                                     if (!ok) {
@@ -720,7 +847,7 @@ private fun TimersTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(timer.name, color = EmeraldPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text("${minsLeft} minutes remaining • ${timer.blockedPackages.size} apps • ${timer.blockedDomains.size} sites", color = TextPrimary, fontSize = 13.sp)
+                        Text("${minsLeft}m remaining • ${timer.blockedPackages.size} apps • ${timer.blockedDomains.size} sites", color = TextPrimary, fontSize = 13.sp)
                     }
                 }
             }
@@ -794,6 +921,7 @@ private fun TimersTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MuseConfigTab(
     snapshot: BlockPolicySnapshot,
@@ -802,9 +930,13 @@ private fun MuseConfigTab(
     val context = LocalContext.current
     val app = BlockBuddyApp.instance
     val config = snapshot.museConfig
+    val scope = rememberCoroutineScope()
+    val gatekeeper = remember { MuseGatekeeper() }
 
+    var revealSecret by remember { mutableStateOf(false) }
     var endpointText by remember(config.localLlmEndpoint) { mutableStateOf(config.localLlmEndpoint) }
     var modelText by remember(config.localLlmModel) { mutableStateOf(config.localLlmModel) }
+    var llmTestResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     val dateFmt = remember { SimpleDateFormat("MMM dd HH:mm", Locale.getDefault()) }
 
     LazyColumn(
@@ -816,13 +948,46 @@ private fun MuseConfigTab(
         item {
             Text("Muse AI Gatekeeper", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
             Text(
-                "100% local unlock authority. External AI assistants (like Muse) authenticate via HMAC-SHA256.",
+                "100% local unlock authority via Broadcast IPC, Deep Link, or Localhost HTTP (127.0.0.1:${LocalMuseHttpServer.DEFAULT_PORT}).",
                 fontSize = 12.sp,
                 color = TextSecondary
             )
         }
 
-        // External Muse Pairing Secret
+        // Local Muse HTTP Bridge Toggle
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Local Muse HTTP API (127.0.0.1:48271)", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "0% idle CPU. Lets local Muse agents call /v1/status, /v1/unlock, and /v1/lock.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = config.localApiEnabled,
+                        onCheckedChange = { enabled ->
+                            app.policyStore.updateMuseConfig({ it.copy(localApiEnabled = enabled) }, app.blockEngine)
+                            if (enabled) app.localMuseHttpServer.start() else app.localMuseHttpServer.stop()
+                        }
+                    )
+                }
+            }
+        }
+
+        // External Muse Pairing Secret (Masked by default!)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
@@ -830,9 +995,22 @@ private fun MuseConfigTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("External Muse Shared Secret (HMAC-SHA256)", color = MuseViolet, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Muse Shared Secret (HMAC-SHA256)", color = MuseViolet, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        IconButton(onClick = { revealSecret = !revealSecret }) {
+                            Icon(
+                                imageVector = if (revealSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Toggle Secret",
+                                tint = TextSecondary
+                            )
+                        }
+                    }
                     Text(
-                        text = config.sharedSecretHex,
+                        text = if (revealSecret) config.sharedSecretHex else "•".repeat(32) + " (tap eye to reveal)",
                         color = TextPrimary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
@@ -841,7 +1019,7 @@ private fun MuseConfigTab(
                             .background(ObsidianSurfaceAlt, RoundedCornerShape(8.dp))
                             .padding(10.dp)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Muse Secret", config.sharedSecretHex))
@@ -860,12 +1038,43 @@ private fun MuseConfigTab(
                             Text("Rotate")
                         }
                     }
-                    Text(
-                        text = "IPC Action: com.blockbuddy.action.MUSE_UNLOCK\nDeep Link: blockbuddy://muse/unlock?target=...&duration=...&ts=...&nonce=...&sig=...",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
+                }
+            }
+        }
+
+        // Guardrails: Max Duration & Daily Budget
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Muse Unlock Guardrails", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("Max unlock duration per request", color = TextSecondary, fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 10, 15, 30).forEach { mins ->
+                            FilterChip(
+                                selected = config.maxUnlockMinutes == mins,
+                                onClick = {
+                                    app.policyStore.updateMuseConfig({ it.copy(maxUnlockMinutes = mins) }, app.blockEngine)
+                                },
+                                label = { Text("${mins}m") }
+                            )
+                        }
+                    }
+                    Text("Daily Muse unlock budget", color = TextSecondary, fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2, 3, 5, 10).forEach { limit ->
+                            FilterChip(
+                                selected = config.dailyUnlockLimit == limit,
+                                onClick = {
+                                    app.policyStore.updateMuseConfig({ it.copy(dailyUnlockLimit = limit) }, app.blockEngine)
+                                },
+                                label = { Text("$limit / day") }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -909,17 +1118,31 @@ private fun MuseConfigTab(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
-                        Button(
-                            onClick = {
-                                app.policyStore.updateMuseConfig(
-                                    { it.copy(localLlmEndpoint = endpointText.trim(), localLlmModel = modelText.trim()) },
-                                    app.blockEngine
-                                )
-                                Toast.makeText(context, "Local LLM settings saved", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MuseViolet)
-                        ) {
-                            Text("Save Local LLM Config", color = Color.White)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    app.policyStore.updateMuseConfig(
+                                        { it.copy(localLlmEndpoint = endpointText.trim(), localLlmModel = modelText.trim()) },
+                                        app.blockEngine
+                                    )
+                                    Toast.makeText(context, "Local LLM settings saved", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MuseViolet)
+                            ) {
+                                Text("Save", color = Color.White)
+                            }
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    llmTestResult = withContext(Dispatchers.IO) {
+                                        gatekeeper.testLocalLlmConnection(endpointText)
+                                    }
+                                }
+                            }) {
+                                Text("Test Connection")
+                            }
+                        }
+                        llmTestResult?.let { (ok, msg) ->
+                            Text(msg, color = if (ok) EmeraldPrimary else CrimsonAlert, fontSize = 12.sp)
                         }
                     }
                 }
@@ -973,31 +1196,57 @@ private fun MuseConfigTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CreateScheduleDialog(
+private fun ScheduleEditorDialog(
+    initialSchedule: BlockSchedule?,
     installedApps: List<InstalledAppInfo>,
     onDismiss: () -> Unit,
     onSave: (BlockSchedule) -> Unit
 ) {
-    var name by remember { mutableStateOf("Work Focus") }
-    var startHour by remember { mutableStateOf("8") }
-    var startMin by remember { mutableStateOf("00") }
-    var endHour by remember { mutableStateOf("23") }
-    var endMin by remember { mutableStateOf("00") }
-    var selectedDays by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
-    var domainsText by remember { mutableStateOf("x.com, twitter.com, instagram.com, reddit.com") }
-    var selectedApps by remember { mutableStateOf(emptySet<String>()) }
+    var name by remember { mutableStateOf(initialSchedule?.name ?: "Daytime Focus") }
+    var startHour by remember { mutableStateOf(((initialSchedule?.startMinuteOfDay ?: (8 * 60)) / 60).toString()) }
+    var startMin by remember { mutableStateOf(String.format("%02d", (initialSchedule?.startMinuteOfDay ?: 0) % 60)) }
+    var endHour by remember { mutableStateOf(((initialSchedule?.endMinuteOfDay ?: (23 * 60)) / 60).toString()) }
+    var endMin by remember { mutableStateOf(String.format("%02d", (initialSchedule?.endMinuteOfDay ?: 0) % 60)) }
+    var selectedDays by remember { mutableStateOf(initialSchedule?.daysOfWeek ?: setOf(1, 2, 3, 4, 5, 6, 7)) }
+    var domainsText by remember {
+        mutableStateOf(
+            initialSchedule?.blockedDomains?.joinToString(", ")
+                ?: "x.com, twitter.com, instagram.com, reddit.com, tiktok.com"
+        )
+    }
+    var selectedApps by remember { mutableStateOf(initialSchedule?.blockedPackages ?: emptySet()) }
     var showAppPicker by remember { mutableStateOf(false) }
 
     val dayLabels = listOf(1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S", 7 to "S")
+    val quickSites = listOf("x.com", "twitter.com", "instagram.com", "reddit.com", "tiktok.com", "youtube.com", "facebook.com", "twitch.tv")
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Lock Schedule") },
+        title = { Text(if (initialSchedule == null) "New Lock Schedule" else "Edit Schedule") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Quick Presets
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { name = "Daytime Focus"; startHour = "8"; startMin = "00"; endHour = "23"; endMin = "00" },
+                        label = { Text("08–23", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { name = "Work Hours"; startHour = "9"; startMin = "00"; endHour = "18"; endMin = "00" },
+                        label = { Text("09–18", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { name = "Night Sleep"; startHour = "22"; startMin = "00"; endHour = "7"; endMin = "00" },
+                        label = { Text("22–07", fontSize = 11.sp) }
+                    )
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -1056,6 +1305,21 @@ private fun CreateScheduleDialog(
                     onValueChange = { domainsText = it },
                     label = { Text("Blocked Websites (comma-separated)") }
                 )
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quickSites.forEach { site ->
+                        val present = domainsText.contains(site, ignoreCase = true)
+                        FilterChip(
+                            selected = present,
+                            onClick = {
+                                val current = domainsText.split(",", "\n", " ").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+                                if (present) current.remove(site) else current.add(site)
+                                domainsText = current.joinToString(", ")
+                            },
+                            label = { Text(site, fontSize = 11.sp) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1068,19 +1332,20 @@ private fun CreateScheduleDialog(
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .toSet()
+                val base = initialSchedule ?: BlockSchedule(name = "Focus Schedule", startMinuteOfDay = 480, endMinuteOfDay = 1380)
                 onSave(
-                    BlockSchedule(
+                    base.copy(
                         name = name.ifBlank { "Focus Schedule" },
                         startMinuteOfDay = sh * 60 + sm,
                         endMinuteOfDay = eh * 60 + em,
                         daysOfWeek = selectedDays.ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) },
                         blockedPackages = selectedApps,
                         blockedDomains = domains,
-                        enabled = true
+                        enabled = initialSchedule?.enabled ?: true
                     )
                 )
             }) {
-                Text("Save & Arm")
+                Text(if (initialSchedule == null) "Save & Arm" else "Update")
             }
         },
         dismissButton = {

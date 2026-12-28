@@ -10,6 +10,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.blockbuddy.BlockBuddyApp
 import com.blockbuddy.R
@@ -20,24 +21,39 @@ import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.Collections
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Ultra-low-battery local DNS-only VPN service.
+ * Ultra-low-battery Dual-Stack (IPv4 + IPv6) DNS-Only Local VPN Service.
  *
- * Battery architecture:
- * - Routes ONLY the virtual DNS server IP (10.215.173.2/32) through TUN — NOT 0.0.0.0/0.
- * - All normal HTTPS, streaming, messaging, and app traffic completely bypasses this VPN
- *   at native kernel speed with 0% CPU and 0% battery overhead.
- * - Single blocking reader thread sleeps at 0% CPU until a DNS query arrives.
- * - Blocked domains (permanent 18+ or active scheduled/timer sites) receive an instant
- *   local NXDOMAIN response in <1ms with zero network I/O.
- * - Allowed queries are forwarded via a protected UDP socket to Cloudflare for Families
- *   (1.1.1.3 / 1.0.0.3) as an extra defense-in-depth adult-blocking layer.
+ * Battery & Security Architecture:
+ * - Routes ONLY virtual DNS IPs (10.215.173.2/32 and fd00:1:fd00:1:fd00:1:fd00:2/128) through TUN.
+ * - Normal HTTPS/video/messaging traffic NEVER enters TUN (0% proxy overhead).
+ * - Blocks IPv6 DNS leaks on 5G/Wi-Fi networks.
+ * - Blocks browser DoH canary/bootstrap domains (e.g. use-application-dns.net, dns.google)
+ *   so browsers automatically respect the local DNS shield.
+ * - In-memory LRU DNS cache (512 entries) answers repeat allowed queries in <0.1ms without
+ *   waking the cellular/Wi-Fi radio.
+ * - Forwards allowed queries to Cloudflare for Families (1.1.1.3 / 1.0.0.3) for defense-in-depth
+ *   adult & malware blocking.
  */
 class BlockBuddyVpnService : VpnService() {
+
+    private data class CachedDnsEntry(
+        val dnsPayload: ByteArray,
+        val expiresElapsedMs: Long
+    )
+
+    private val dnsCache: MutableMap<String, CachedDnsEntry> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedDnsEntry>(512, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDnsEntry>?): Boolean {
+                return size > MAX_CACHE_ENTRIES
+            }
+        }
+    )
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var readerThread: Thread? = null
@@ -74,15 +90,18 @@ class BlockBuddyVpnService : VpnService() {
             .setSession("BlockBuddy DNS Shield")
             .setMtu(1500)
             .setBlocking(true)
-            .addAddress(LOCAL_TUN_IP, 32)
-            .addDnsServer(VIRTUAL_DNS_IP)
-            // Route ONLY DNS queries destined for our virtual DNS server!
-            .addRoute(VIRTUAL_DNS_IP, 32)
+            // IPv4 DNS-only route
+            .addAddress(LOCAL_TUN_IPV4, 32)
+            .addDnsServer(VIRTUAL_DNS_IPV4)
+            .addRoute(VIRTUAL_DNS_IPV4, 32)
+            // IPv6 DNS-only route (prevents 5G/Wi-Fi IPv6 DNS bypass!)
+            .addAddress(LOCAL_TUN_IPV6, 128)
+            .addDnsServer(VIRTUAL_DNS_IPV6)
+            .addRoute(VIRTUAL_DNS_IPV6, 128)
 
         try {
             builder.addDisallowedApplication(packageName)
         } catch (_: Exception) {
-            // Safe to ignore
         }
 
         val tun = builder.establish() ?: run {
@@ -122,30 +141,69 @@ class BlockBuddyVpnService : VpnService() {
             if (bytesRead <= 0) continue
 
             val parsed = DnsPacketParser.parseQuery(buffer, bytesRead) ?: continue
+
+            // 1. Block DoH bootstrap / canary domains so browsers use our local DNS shield
+            if (isDohBypassDomain(parsed.domain)) {
+                sendNxDomain(buffer, parsed, output)
+                continue
+            }
+
+            // 2. Evaluate against Permanent 18+ Shield + Active Schedules + Focus Timers
             val decision = app.blockEngine.evaluateDomainOrUrl(
                 rawUrlOrDomain = parsed.domain,
                 snapshot = app.policyStore.currentSnapshot()
             )
 
-            val isBlocked = decision is BlockDecision.BlockedPermanentAdult ||
-                decision is BlockDecision.BlockedBySchedule ||
-                decision is BlockDecision.BlockedByTimer
+            when (decision) {
+                is BlockDecision.BlockedPermanentAdult -> {
+                    app.statsTracker.recordAdultBlocked()
+                    sendNxDomain(buffer, parsed, output)
+                    continue
+                }
+                is BlockDecision.BlockedBySchedule,
+                is BlockDecision.BlockedByTimer -> {
+                    app.statsTracker.recordSiteBlocked()
+                    sendNxDomain(buffer, parsed, output)
+                    continue
+                }
+                else -> Unit
+            }
 
-            if (isBlocked) {
-                val nxResp = DnsPacketParser.buildNxDomainResponse(buffer, parsed)
-                synchronized(writeLock) {
-                    try {
-                        output.write(nxResp)
-                    } catch (_: Exception) {
-                        // TUN closed
-                    }
-                }
-            } else {
-                // Copy packet for async forwarding so we never block the TUN reader
-                val reqCopy = buffer.copyOf(bytesRead)
-                forwardPool?.execute {
-                    forwardDnsQuery(reqCopy, parsed, output, primaryUpstream, secondaryUpstream)
-                }
+            // 3. Check in-memory LRU DNS cache (0 radio wakeup, <0.1ms response!)
+            val cacheKey = "${parsed.domain}|${parsed.qType}"
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val cached = dnsCache[cacheKey]
+            if (cached != null && cached.expiresElapsedMs > nowElapsed) {
+                app.statsTracker.recordDnsCacheHit()
+                val patched = DnsPacketParser.patchTransactionId(
+                    cached.dnsPayload,
+                    buffer[parsed.dnsOffset],
+                    buffer[parsed.dnsOffset + 1]
+                )
+                val wrapped = DnsPacketParser.wrapDnsResponse(buffer, parsed, patched, patched.size)
+                writePacket(output, wrapped)
+                continue
+            }
+
+            // 4. Forward to Cloudflare for Families (1.1.1.3 / 1.0.0.3) asynchronously
+            app.statsTracker.recordDnsForward()
+            val reqCopy = buffer.copyOf(bytesRead)
+            forwardPool?.execute {
+                forwardDnsQuery(reqCopy, parsed, cacheKey, output, primaryUpstream, secondaryUpstream)
+            }
+        }
+    }
+
+    private fun sendNxDomain(buffer: ByteArray, parsed: DnsPacketParser.ParsedDnsQuery, output: FileOutputStream) {
+        val nxResp = DnsPacketParser.buildNxDomainResponse(buffer, parsed)
+        writePacket(output, nxResp)
+    }
+
+    private fun writePacket(output: FileOutputStream, packet: ByteArray) {
+        synchronized(writeLock) {
+            try {
+                output.write(packet)
+            } catch (_: Exception) {
             }
         }
     }
@@ -153,6 +211,7 @@ class BlockBuddyVpnService : VpnService() {
     private fun forwardDnsQuery(
         requestPacket: ByteArray,
         parsed: DnsPacketParser.ParsedDnsQuery,
+        cacheKey: String,
         output: FileOutputStream,
         primary: InetAddress,
         secondary: InetAddress
@@ -170,18 +229,22 @@ class BlockBuddyVpnService : VpnService() {
                 val respPacket = DatagramPacket(respBuf, respBuf.size)
                 socket.receive(respPacket)
 
+                val respLen = respPacket.length
+                val ttlSec = DnsPacketParser.extractCacheTtlSeconds(respBuf, respLen)
+                dnsCache[cacheKey] = CachedDnsEntry(
+                    dnsPayload = respBuf.copyOf(respLen),
+                    expiresElapsedMs = SystemClock.elapsedRealtime() + ttlSec * 1000L
+                )
+
                 val wrapped = DnsPacketParser.wrapDnsResponse(
                     request = requestPacket,
-                    reqIhl = parsed.ipHeaderLen,
+                    parsed = parsed,
                     dnsResponse = respBuf,
-                    dnsResponseLen = respPacket.length
+                    dnsResponseLen = respLen
                 )
-                synchronized(writeLock) {
-                    output.write(wrapped)
-                }
+                writePacket(output, wrapped)
                 return
             } catch (_: Exception) {
-                // Try secondary upstream
             } finally {
                 try {
                     socket?.close()
@@ -191,9 +254,14 @@ class BlockBuddyVpnService : VpnService() {
         }
     }
 
+    private fun isDohBypassDomain(domain: String): Boolean {
+        return DOH_BYPASS_DOMAINS.contains(domain)
+    }
+
     private fun stopVpn() {
         running.set(false)
         isRunning.set(false)
+        dnsCache.clear()
         try {
             vpnInterface?.close()
         } catch (_: Exception) {
@@ -228,7 +296,7 @@ class BlockBuddyVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield)
             .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText(getString(R.string.vpn_notification_text))
+            .setContentText("IPv4+IPv6 DNS Shield • DoH Guard • 0% Traffic Proxy")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -240,12 +308,36 @@ class BlockBuddyVpnService : VpnService() {
         const val ACTION_START = "com.blockbuddy.vpn.START"
         const val ACTION_STOP = "com.blockbuddy.vpn.STOP"
 
-        private const val LOCAL_TUN_IP = "10.215.173.1"
-        private const val VIRTUAL_DNS_IP = "10.215.173.2"
+        private const val LOCAL_TUN_IPV4 = "10.215.173.1"
+        private const val VIRTUAL_DNS_IPV4 = "10.215.173.2"
+        private const val LOCAL_TUN_IPV6 = "fd00:1:fd00:1:fd00:1:fd00:1"
+        private const val VIRTUAL_DNS_IPV6 = "fd00:1:fd00:1:fd00:1:fd00:2"
 
-        // Cloudflare for Families: blocks malware + adult content at upstream DNS too
         private const val UPSTREAM_DNS_PRIMARY = "1.1.1.3"
         private const val UPSTREAM_DNS_SECONDARY = "1.0.0.3"
+        private const val MAX_CACHE_ENTRIES = 512
+
+        // Canary & DoH bootstrap domains so browsers fall back to our local DNS shield
+        private val DOH_BYPASS_DOMAINS = setOf(
+            "use-application-dns.net",
+            "mask.icloud.com",
+            "mask-h2.icloud.com",
+            "dns.google",
+            "dns.google.com",
+            "dns64.dns.google",
+            "cloudflare-dns.com",
+            "mozilla.cloudflare-dns.com",
+            "chrome.cloudflare-dns.com",
+            "one.one.one.one",
+            "dns.quad9.net",
+            "dns9.quad9.net",
+            "doh.opendns.com",
+            "dns.nextdns.io",
+            "dns.adguard-dns.com",
+            "dns.adguard.com",
+            "doh.cleanbrowsing.org",
+            "dns.mullvad.net"
+        )
 
         private const val CHANNEL_ID = "blockbuddy_dns_shield"
         private const val NOTIFICATION_ID = 1001

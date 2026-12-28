@@ -36,7 +36,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,7 @@ import com.blockbuddy.engine.MuseReply
 import com.blockbuddy.model.TargetType
 import com.blockbuddy.model.UnlockGrantResult
 import com.blockbuddy.service.UnlockExpiryReceiver
+import com.blockbuddy.ui.theme.AmberWarning
 import com.blockbuddy.ui.theme.BlockBuddyTheme
 import com.blockbuddy.ui.theme.CrimsonAlert
 import com.blockbuddy.ui.theme.EmeraldPrimary
@@ -66,6 +69,7 @@ import com.blockbuddy.ui.theme.ObsidianSurfaceAlt
 import com.blockbuddy.ui.theme.TextPrimary
 import com.blockbuddy.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -73,7 +77,8 @@ import kotlinx.coroutines.withContext
  * Full-screen lock shield displayed immediately when a blocked app or website is accessed.
  *
  * - For 18+/Adult blocks: NO bypass, NO Muse chat, NO mercy.
- * - For Schedule/Timer blocks: Offers inline local Muse Gatekeeper conversation (or external Muse IPC).
+ * - For Schedule/Timer blocks: Inline local Muse Gatekeeper with live denial cooldowns and
+ *   daily unlock budget display (plus external Muse IPC / HTTP API support).
  */
 class BlockOverlayActivity : ComponentActivity() {
 
@@ -166,10 +171,22 @@ private fun BlockShieldScreen(
 ) {
     val gatekeeper = remember { MuseGatekeeper() }
     val scope = rememberCoroutineScope()
+    val app = BlockBuddyApp.instance
+    val remainingBudget = remember(target) { app.policyStore.remainingDailyUnlocks() }
+    val dailyLimit = remember(target) { app.policyStore.currentSnapshot().museConfig.dailyUnlockLimit }
+
     var showMuseChat by remember { mutableStateOf(false) }
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
     var rejectionBanner by remember { mutableStateOf<String?>(null) }
+    var cooldownSecondsLeft by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(cooldownSecondsLeft) {
+        if (cooldownSecondsLeft > 0) {
+            delay(1000L)
+            cooldownSecondsLeft -= 1
+        }
+    }
 
     val messages = remember(target, reasonTitle) {
         mutableStateListOf(
@@ -240,7 +257,7 @@ private fun BlockShieldScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "PERMANENT 18+ BLOCK ACTIVE\nThis content is blocked indefinitely across all browsers and DNS. It cannot be scheduled, paused, or unlocked by Muse.",
+                        text = "PERMANENT 18+ BLOCK ACTIVE\nThis content is blocked indefinitely across all browsers, IPv4 & IPv6 DNS. It cannot be scheduled, paused, or unlocked by Muse.",
                         color = Color(0xFFFCA5A5),
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
@@ -268,13 +285,13 @@ private fun BlockShieldScreen(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(8.dp))
-                        Text("Convince Muse to Unlock", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Convince Muse to Unlock ($remainingBudget/$dailyLimit left today)", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "External AI assistants (Muse) can also trigger a signed local unlock via IPC.",
+                        text = "External AI assistants (Muse) can also trigger signed unlocks via IPC, Deep Link, or 127.0.0.1:48271.",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         textAlign = TextAlign.Center
@@ -289,7 +306,6 @@ private fun BlockShieldScreen(
                         Text("Stay Focused (Go Home)", color = TextPrimary)
                     }
                 } else {
-                    // Inline Local Muse Gatekeeper Chat
                     Card(
                         colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
                         shape = RoundedCornerShape(16.dp),
@@ -303,12 +319,24 @@ private fun BlockShieldScreen(
                                 .padding(12.dp)
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(bottom = 8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MuseViolet, modifier = Modifier.size(18.dp))
-                                Text("Muse Gatekeeper (Local)", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MuseViolet, modifier = Modifier.size(18.dp))
+                                    Text("Muse Gatekeeper", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                }
+                                Text(
+                                    text = "$remainingBudget/$dailyLimit unlocks left",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
 
                             rejectionBanner?.let { msg ->
@@ -316,6 +344,16 @@ private fun BlockShieldScreen(
                                     text = msg,
                                     color = CrimsonAlert,
                                     fontSize = 12.sp,
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                )
+                            }
+
+                            if (cooldownSecondsLeft > 0) {
+                                Text(
+                                    text = "Cooldown active: wait ${cooldownSecondsLeft}s before appealing again.",
+                                    color = AmberWarning,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(bottom = 6.dp)
                                 )
                             }
@@ -365,19 +403,26 @@ private fun BlockShieldScreen(
                                 OutlinedTextField(
                                     value = inputText,
                                     onValueChange = { inputText = it },
-                                    placeholder = { Text("Explain why it can't wait...", fontSize = 13.sp) },
+                                    enabled = cooldownSecondsLeft == 0 && !isThinking,
+                                    placeholder = {
+                                        Text(
+                                            if (cooldownSecondsLeft > 0) "Cooldown (${cooldownSecondsLeft}s)..."
+                                            else "Explain why it can't wait...",
+                                            fontSize = 13.sp
+                                        )
+                                    },
                                     modifier = Modifier.weight(1f),
                                     singleLine = false,
                                     maxLines = 3
                                 )
                                 IconButton(
-                                    enabled = !isThinking && inputText.isNotBlank(),
+                                    enabled = cooldownSecondsLeft == 0 && !isThinking && inputText.isNotBlank(),
                                     onClick = {
                                         val prompt = inputText.trim()
                                         inputText = ""
                                         messages.add(MuseMessage(isUser = true, text = prompt))
                                         isThinking = true
-                                        val snapshot = BlockBuddyApp.instance.policyStore.currentSnapshot()
+                                        val snapshot = app.policyStore.currentSnapshot()
                                         scope.launch {
                                             val reply = withContext(Dispatchers.IO) {
                                                 gatekeeper.evaluate(
@@ -395,6 +440,7 @@ private fun BlockShieldScreen(
                                                 }
                                                 is MuseReply.Denied -> {
                                                     messages.add(MuseMessage(isUser = false, text = reply.replyText))
+                                                    cooldownSecondsLeft = reply.cooldownSeconds
                                                 }
                                                 is MuseReply.Approved -> {
                                                     messages.add(MuseMessage(isUser = false, text = reply.replyText))

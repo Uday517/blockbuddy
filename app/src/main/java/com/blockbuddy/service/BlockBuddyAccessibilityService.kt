@@ -15,11 +15,13 @@ import java.util.Locale
 /**
  * 100% Event-driven, zero-polling AccessibilityService.
  *
- * Battery guarantees:
- * - Zero background loops, zero Handler.postDelayed polling, zero wake locks.
- * - Ignores TYPE_WINDOW_CONTENT_CHANGED for all non-browser apps (0ms overhead).
- * - Uses AtomicReference policy snapshot (0 disk I/O on hot path).
- * - Debounces browser URL bar inspection (250ms) to avoid redundant scans during page loads.
+ * Enhancements:
+ * - Multi-window / split-screen aware (checks both event package and active window root package).
+ * - Zero overhead on non-browser content changes (immediate fast-path return).
+ * - Hardened Anti-Tamper Settings Guard: blocks Force Stop, Uninstall, Clear Data,
+ *   Accessibility disable, Device Admin disable, VPN disconnect, Private DNS, Date & Time clock
+ *   tampering, and browser internal flags (chrome://flags, about:config).
+ * - Records real-time stats to StatsTracker with zero disk I/O.
  */
 class BlockBuddyAccessibilityService : AccessibilityService() {
 
@@ -55,6 +57,13 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
             currentForegroundPackage = pkg
             lastInspectedUrl = ""
             checkAppAndAntiTamper(pkg)
+
+            // Also inspect active window root package to prevent split-screen / overlay bypasses
+            val rootPkg = rootInActiveWindow?.packageName?.toString()
+            if (!rootPkg.isNullOrEmpty() && rootPkg != pkg && rootPkg != packageName) {
+                checkAppAndAntiTamper(rootPkg)
+            }
+
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
                 inspectBrowserUrl(pkg, force = true)
             }
@@ -62,18 +71,14 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         }
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            // Fast-path exit for all non-browser apps (and Settings when anti-tamper is armed)
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
                 inspectBrowserUrl(pkg, force = false)
-            } else if (pkg == SETTINGS_PACKAGE) {
+            } else if (pkg == SETTINGS_PACKAGE || pkg == PACKAGE_INSTALLER) {
                 checkSettingsAntiTamper()
             }
         }
     }
 
-    /**
-     * Called by [UnlockExpiryReceiver] the exact moment a temporary Muse unlock expires.
-     */
     fun recheckForegroundApp() {
         val pkg = currentForegroundPackage
         if (pkg.isNotEmpty() && pkg != packageName) {
@@ -90,11 +95,16 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
 
         val decision = app.blockEngine.evaluateApp(pkg, snapshot)
         if (decision !is BlockDecision.Allowed && decision !is BlockDecision.AllowedByMuseGrant) {
+            if (decision is BlockDecision.BlockedPermanentAdult) {
+                app.statsTracker.recordAdultBlocked()
+            } else {
+                app.statsTracker.recordAppBlocked()
+            }
             enforceBlock(decision, isBrowser = false)
             return
         }
 
-        if (pkg == SETTINGS_PACKAGE) {
+        if (pkg == SETTINGS_PACKAGE || pkg == PACKAGE_INSTALLER) {
             checkSettingsAntiTamper()
         }
     }
@@ -112,12 +122,29 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         lastInspectedUrl = extractedUrl
 
         val app = BlockBuddyApp.instance
+        val snapshot = app.policyStore.currentSnapshot()
+
+        // Block browser internal config/DoH-bypass pages when Anti-Tamper is armed
+        val lowerUrl = extractedUrl.lowercase(Locale.ROOT)
+        if (snapshot.museConfig.antiTamperArmed &&
+            (lowerUrl.startsWith("chrome://flags") || lowerUrl.startsWith("about:config") ||
+                lowerUrl.startsWith("chrome://net-internals") || lowerUrl.startsWith("brave://flags"))
+        ) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
         val decision = app.blockEngine.evaluateDomainOrUrl(
             rawUrlOrDomain = extractedUrl,
-            snapshot = app.policyStore.currentSnapshot()
+            snapshot = snapshot
         )
 
         if (decision !is BlockDecision.Allowed && decision !is BlockDecision.AllowedByMuseGrant) {
+            if (decision is BlockDecision.BlockedPermanentAdult) {
+                app.statsTracker.recordAdultBlocked()
+            } else {
+                app.statsTracker.recordSiteBlocked()
+            }
             enforceBlock(decision, isBrowser = true)
         }
     }
@@ -128,25 +155,30 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         if (!snapshot.museConfig.antiTamperArmed) return
 
         val root = rootInActiveWindow ?: return
-        val visibleText = collectShallowText(root, maxNodes = 40).lowercase(Locale.ROOT)
+        val visibleText = collectShallowText(root, maxNodes = 48).lowercase(Locale.ROOT)
         if (visibleText.isEmpty()) return
 
         val touchesBlockBuddy = visibleText.contains("blockbuddy") ||
             visibleText.contains("blockbuddy shield") ||
             visibleText.contains("blockbuddy dns")
 
-        val isDangerousScreen =
+        val isTamperAttempt =
             (touchesBlockBuddy && (
                 visibleText.contains("force stop") ||
                     visibleText.contains("uninstall") ||
                     visibleText.contains("deactivate") ||
+                    visibleText.contains("clear storage") ||
+                    visibleText.contains("clear data") ||
                     visibleText.contains("use blockbuddy") ||
-                    visibleText.contains("stop") ||
-                    visibleText.contains("disconnect")
+                    visibleText.contains("disconnect") ||
+                    visibleText.contains("forget vpn") ||
+                    visibleText.contains("delete vpn")
                 )) ||
-                visibleText.contains("private dns")
+                visibleText.contains("private dns") ||
+                (visibleText.contains("set time automatically") && visibleText.contains("date")) ||
+                (visibleText.contains("set time") && visibleText.contains("time zone"))
 
-        if (isDangerousScreen) {
+        if (isTamperAttempt) {
             performGlobalAction(GLOBAL_ACTION_HOME)
         }
     }
@@ -178,7 +210,6 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         lastBlockedOverlayElapsedMs = nowElapsed
 
         if (isBrowser) {
-            // Step back away from the blocked URL so returning to browser doesn't re-open it
             performGlobalAction(GLOBAL_ACTION_BACK)
         } else {
             performGlobalAction(GLOBAL_ACTION_HOME)
@@ -226,6 +257,7 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val SETTINGS_PACKAGE = "com.android.settings"
+        private const val PACKAGE_INSTALLER = "com.google.android.packageinstaller"
         private const val BROWSER_SCAN_DEBOUNCE_MS = 250L
         private const val OVERLAY_COOLDOWN_MS = 600L
 

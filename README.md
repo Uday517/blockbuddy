@@ -7,27 +7,27 @@
 ## Core Guarantees
 
 1. **Lowest Possible Battery Consumption (Native Kotlin, Zero Polling)**
-   - **Event-Driven Accessibility Service (`BlockBuddyAccessibilityService`)**: Zero background loops, zero `Handler.postDelayed` polling, zero wake locks. Ignores `TYPE_WINDOW_CONTENT_CHANGED` for all non-browser apps (0 ms overhead). Reads policy from an `AtomicReference<BlockPolicySnapshot>` with zero disk I/O on the hot path.
-   - **DNS-Only Local VPN (`BlockBuddyVpnService`)**: Routes **only** the virtual DNS IP (`10.215.173.2/32`) through TUN — **never** `0.0.0.0/0`. All normal HTTPS, video, messaging, and app traffic bypasses the VPN at native kernel speed with 0% proxy battery drain. Blocked domains receive a synthesized local `NXDOMAIN` in `<1 ms`.
+   - **Event-Driven Accessibility Service (`BlockBuddyAccessibilityService`)**: Zero background loops, zero `Handler.postDelayed` polling, zero wake locks. Ignores `TYPE_WINDOW_CONTENT_CHANGED` for all non-browser apps (0 ms overhead). Multi-window / split-screen aware. Reads policy from an `AtomicReference<BlockPolicySnapshot>` with zero disk I/O on the hot path.
+   - **Dual-Stack IPv4 + IPv6 DNS-Only Local VPN (`BlockBuddyVpnService`)**: Routes **only** the virtual DNS IPs (`10.215.173.2/32` and `fd00:1:fd00:1:fd00:1:fd00:2/128`) through TUN — **never** `0.0.0.0/0` or `::/0`. Normal HTTPS, video, messaging, and app traffic bypasses the VPN at native kernel speed with 0% proxy battery drain. Includes a **512-entry LRU DNS cache** (0 radio wakeup for repeat lookups) and **DoH canary/bootstrap blocking** (`use-application-dns.net`, `dns.google`, etc.) so browsers respect the local DNS shield.
    - **Single-Shot Re-Lock Alarm (`UnlockExpiryReceiver`)**: Zero timers when idle; schedules a single exact `AlarmManager` wakeup only when a temporary Muse unlock is actively counting down.
 
 2. **Permanent 18+ / Porn Shield ("No Mercy")**
    - Indefinite 24/7 enforcement with **no schedule, no toggle, and no Muse unlock possible**.
    - Four defense-in-depth layers across **all browsers**:
-     1. Curated built-in adult domain suffix blocklist (`app/src/main/assets/adult_domains.txt` — blocks all subdomains like `m.`, `www.`, `cdn.`).
+     1. Curated built-in adult domain suffix blocklist (`app/src/main/assets/adult_domains.txt` — blocks all subdomains like `m.`, `www.`, `cdn.`) + percent-decoding & zero-width char stripping to defeat URL obfuscation.
      2. Adult TLD blocking (`.xxx`, `.porn`, `.sex`, `.adult`, `.webcam`, `.cam`).
      3. Browser address-bar URL & search-query heuristics across 30+ Android browsers (Chrome, Brave, Firefox, Edge, Samsung Internet, Opera, Vivaldi, DuckDuckGo, Kiwi, Cromite, Tor, etc.).
-     4. Cloudflare for Families upstream DNS (`1.1.1.3` / `1.0.0.3`) inside the local DNS VPN.
+     4. Cloudflare for Families upstream DNS (`1.1.1.3` / `1.0.0.3`) inside the local IPv4+IPv6 DNS VPN.
 
-3. **Tamper-Locked Schedules & Focus Timers**
-   - Supports same-day (e.g. `08:00 – 23:00`), 24-hour, and overnight schedules (e.g. `22:00 – 06:00`) for both **installed apps** and **websites** (e.g. `x.com`, `twitter.com`, `instagram.com`, `reddit.com`, `tiktok.com`).
+3. **Tamper-Locked Schedules, Timers & Anti-Tamper**
+   - Supports same-day (e.g. `08:00 – 23:00`), 24-hour, and overnight schedules (e.g. `22:00 – 06:00`) with 1-tap presets and quick website chips.
    - Active schedules and running Focus Timers **cannot be edited, disabled, or deleted** from the UI while enforcing.
-   - Optional **Device Admin** uninstall protection and **Anti-Tamper Settings Guard** (blocks Force Stop, Accessibility disable, and Private DNS tampering in Android Settings).
+   - **Device Admin** uninstall protection, **Quick Settings Tile**, and **Anti-Tamper Settings Guard** (blocks Force Stop, Clear Storage/Data, Accessibility/VPN disable, Private DNS, Date & Time clock tampering, and `chrome://flags` / `about:config`).
 
-4. **Muse AI-Only Unlocks (100% Local)**
-   - When a schedule (e.g. `08:00 – 23:00` at `19:00`) or timer is active, blocked apps and websites can **only** be temporarily unlocked by convincing **Muse**:
-     - **Built-in Local Muse Gatekeeper** right on the block shield screen (strict Socratic offline engine out of the box, or optionally wired to a local on-device LLM on `http://127.0.0.1:<port>` such as Ollama / llama.cpp / Termux).
-     - **External AI Assistant IPC Bridge (`MuseBridgeReceiver` & `blockbuddy://muse/unlock`)** authenticated with **HMAC-SHA256**, ±120s timestamp window, and single-use nonce replay protection.
+4. **Muse AI-Only Unlocks (100% Local — 3 Local Channels)**
+   - **Built-in Local Muse Gatekeeper**: Strict Socratic offline engine with **anti-jailbreak detection**, **60–90s denial cooldowns**, and **daily unlock budgets** — or optionally wired to a local on-device LLM on `http://127.0.0.1:<port>` (Ollama / llama.cpp / Termux) with a built-in connection tester.
+   - **Localhost HTTP/JSON Bridge (`http://127.0.0.1:48271`, 0% idle CPU)**: HMAC-SHA256 authenticated `GET /v1/status`, `POST /v1/unlock`, and `POST /v1/lock` (so Muse can also proactively lock you in!).
+   - **External AI Assistant Broadcast IPC (`com.blockbuddy.action.MUSE_UNLOCK`) & Deep Link (`blockbuddy://muse/unlock`)** with ±120s timestamp window and single-use nonce replay protection.
 
 ---
 

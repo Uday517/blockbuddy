@@ -135,6 +135,8 @@ class BlockEngineTest {
         assertTrue(engine.evaluateDomainOrUrl("m.xvideos.com", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
         assertTrue(engine.evaluateDomainOrUrl("anything.xxx", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
         assertTrue(engine.evaluateDomainOrUrl("https://www.google.com/search?q=free+porn+videos", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
+        assertTrue(engine.evaluateDomainOrUrl("https://www.google.com/search?q=%70%6f%72%6e", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
+        assertTrue(engine.evaluateDomainOrUrl("p\u200Bornhub.com", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
         assertTrue(engine.evaluateDomainOrUrl("https://www.reddit.com/r/nsfw/top", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
         assertTrue(engine.evaluateApp("com.pornhub.app", snapshot, at1900, utc) is BlockDecision.BlockedPermanentAdult)
     }

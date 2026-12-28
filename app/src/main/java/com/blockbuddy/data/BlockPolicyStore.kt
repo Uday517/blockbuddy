@@ -247,6 +247,16 @@ class BlockPolicyStore(
         return UnlockGrantResult.Granted(grant)
     }
 
+    fun remainingDailyUnlocks(nowEpochMs: Long = System.currentTimeMillis()): Int {
+        val config = currentSnapshot().museConfig
+        val todayStartMs = LocalDate.now(ZoneId.systemDefault())
+            .atStartOfDay(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+        val approvalsToday = _auditLogFlow.value.count { it.approved && it.timestampMs >= todayStartMs }
+        return (config.dailyUnlockLimit - approvalsToday).coerceAtLeast(0)
+    }
+
     @Synchronized
     fun updateMuseConfig(
         transform: (MuseConfig) -> MuseConfig,
@@ -348,6 +358,7 @@ class BlockPolicyStore(
                 put("maxUnlockMin", m.maxUnlockMinutes)
                 put("dailyLimit", m.dailyUnlockLimit)
                 put("antiTamper", m.antiTamperArmed)
+                put("localApi", m.localApiEnabled)
             })
         }
 
@@ -497,7 +508,8 @@ class BlockPolicyStore(
                 localLlmModel = mObj.optString("llmModel", "llama3.2"),
                 maxUnlockMinutes = mObj.optInt("maxUnlockMin", 30),
                 dailyUnlockLimit = mObj.optInt("dailyLimit", 5),
-                antiTamperArmed = mObj.optBoolean("antiTamper", false)
+                antiTamperArmed = mObj.optBoolean("antiTamper", false),
+                localApiEnabled = mObj.optBoolean("localApi", true)
             )
         } else {
             MuseConfig(sharedSecretHex = MuseCrypto.generateSecretHex())

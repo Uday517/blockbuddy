@@ -3,31 +3,32 @@ package com.blockbuddy.data
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.net.URLDecoder
 import java.util.Locale
 
 /**
  * Permanent, non-disableable, non-unlockable 18+ / Adult content matcher.
  *
- * Uses O(1) HashSet suffix matching, adult TLD checks, and targeted URL/search-query heuristics
- * so hot-path checks take microseconds and zero allocations beyond domain normalization.
+ * Defense layers:
+ * 1. O(1) HashSet suffix matching across curated global & regional adult domains.
+ * 2. Adult-only TLDs (.xxx, .porn, .sex, .adult, .webcam, .cam).
+ * 3. Percent-decoding + zero-width char stripping so obfuscated URLs (%70%6f%72%6e) cannot bypass.
+ * 4. Explicit NSFW path, subreddit, and search-query heuristics.
  */
 class AdultBlocklist(
     private val domains: Set<String> = DEFAULT_FALLBACK_DOMAINS
 ) {
 
     fun isAdultDomain(rawDomain: String): Boolean {
-        val host = extractHost(rawDomain)
+        val host = extractHost(safeDecode(rawDomain))
         if (host.isEmpty()) return false
 
-        // 1. Adult-only TLDs
         for (tld in ADULT_TLDS) {
             if (host.endsWith(tld)) return true
         }
 
-        // 2. Exact match or parent domain suffix match (blocks www., m., cdn., etc.)
         if (matchesDomainSet(host, domains)) return true
 
-        // 3. Unambiguous adult domain tokens
         for (token in ADULT_DOMAIN_TOKENS) {
             if (host.contains(token)) return true
         }
@@ -36,22 +37,20 @@ class AdultBlocklist(
     }
 
     fun isAdultUrl(rawUrl: String): Boolean {
-        val cleaned = rawUrl.trim().lowercase(Locale.ROOT)
-        if (cleaned.isEmpty()) return false
+        val decoded = safeDecode(rawUrl).trim().lowercase(Locale.ROOT)
+        if (decoded.isEmpty()) return false
 
-        val host = extractHost(cleaned)
+        val host = extractHost(decoded)
         if (isAdultDomain(host)) return true
 
-        // Check explicit NSFW paths / subreddits / search queries
         for (pattern in ADULT_URL_PATTERNS) {
-            if (cleaned.contains(pattern)) return true
+            if (decoded.contains(pattern)) return true
         }
 
-        // Check search queries on common search engines
-        if (isSearchQueryUrl(cleaned)) {
-            val decoded = cleaned.replace("+", " ").replace("%20", " ")
+        if (isSearchQueryUrl(decoded)) {
+            val normalizedQuery = decoded.replace("+", " ").replace("-", " ")
             for (term in ADULT_SEARCH_TERMS) {
-                if (containsWholeWord(decoded, term)) return true
+                if (containsWholeWord(normalizedQuery, term)) return true
             }
         }
 
@@ -67,8 +66,19 @@ class AdultBlocklist(
         return false
     }
 
+    private fun safeDecode(input: String): String {
+        val stripped = input.replace("\u200B", "").replace("\u200C", "").replace("\u200D", "")
+        if (!stripped.contains('%')) return stripped
+        return try {
+            URLDecoder.decode(stripped, "UTF-8")
+        } catch (_: Exception) {
+            stripped
+        }
+    }
+
     private fun isSearchQueryUrl(url: String): Boolean {
-        return url.contains("q=") || url.contains("query=") || url.contains("p=") || url.contains("/search")
+        return url.contains("q=") || url.contains("query=") || url.contains("p=") ||
+            url.contains("search_query=") || url.contains("/search")
     }
 
     private fun containsWholeWord(text: String, word: String): Boolean {
@@ -97,21 +107,25 @@ class AdultBlocklist(
             "sexvideo", "sextube", "livecams", "camwhores", "fapello",
             "redgifs", "erome", "missav", "javhd", "javguru", "hanime",
             "motherless", "xozilla", "youjizz", "keezmovies", "extremetube",
-            "mrdeepfakes", "theporndude"
+            "mrdeepfakes", "theporndude", "desiporn", "desisex", "indianporn",
+            "malluporn", "masalaseen", "bhabhiporn", "antarvasna", "fsiblog",
+            "kamababa", "xmaster", "xvids", "pornvideos", "freeadult"
         )
 
         private val ADULT_URL_PATTERNS = arrayOf(
             "/r/nsfw", "/r/porn", "/r/gonewild", "/r/hentai", "/r/rule34",
             "/r/realgirls", "/r/nsfw_gif", "/r/nudes", "/r/boobs", "/r/ass",
             "/r/milf", "/r/pawg", "/r/ecchi", "/r/lewd", "/r/onlyfans",
-            "/porn/", "/hentai/", "/xxx/", "/nsfw/", "/camgirls/"
+            "/r/indianbabes", "/r/desigonewild", "/r/cumsluts", "/r/thick",
+            "/porn/", "/hentai/", "/xxx/", "/nsfw/", "/camgirls/", "/erotica/"
         )
 
         private val ADULT_SEARCH_TERMS = arrayOf(
             "porn", "porno", "pornhub", "xvideos", "xnxx", "xhamster",
             "hentai", "rule34", "nsfw", "xxx", "nude", "nudes", "blowjob",
             "handjob", "milf", "bdsm", "camgirl", "onlyfans leak", "sex video",
-            "jav", "redtube", "youporn", "spankbang", "chaturbate", "stripchat"
+            "sex videos", "desi sex", "indian porn", "jav", "redtube",
+            "youporn", "spankbang", "chaturbate", "stripchat", "erome", "fapello"
         )
 
         private val ADULT_APP_PACKAGE_TOKENS = arrayOf(
@@ -127,7 +141,7 @@ class AdultBlocklist(
         )
 
         fun loadFromStream(stream: InputStream): AdultBlocklist {
-            val set = HashSet<String>(512)
+            val set = HashSet<String>(768)
             BufferedReader(InputStreamReader(stream)).use { reader ->
                 var line = reader.readLine()
                 while (line != null) {
@@ -142,47 +156,34 @@ class AdultBlocklist(
             return AdultBlocklist(set)
         }
 
-        /**
-         * Extracts normalized lowercase host from a URL, domain, or address-bar string.
-         */
         fun extractHost(rawInput: String): String {
             var s = rawInput.trim().lowercase(Locale.ROOT)
             if (s.isEmpty()) return ""
 
-            // Strip scheme if present
             val schemeIdx = s.indexOf("://")
             if (schemeIdx >= 0) {
                 s = s.substring(schemeIdx + 3)
             }
 
-            // Strip userinfo@
             val atIdx = s.indexOf('@')
             val slashIdx = s.indexOf('/')
             if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
                 s = s.substring(atIdx + 1)
             }
 
-            // Strip path, query, fragment, whitespace
             val endIdx = s.indexOfAny(charArrayOf('/', '?', '#', ' ', '\n', '\t'))
             if (endIdx >= 0) {
                 s = s.substring(0, endIdx)
             }
 
-            // Strip port
             val colonIdx = s.indexOf(':')
             if (colonIdx >= 0) {
                 s = s.substring(0, colonIdx)
             }
 
-            // Trim trailing dot (FQDN from DNS)
-            s = s.trimEnd('.')
-            return s
+            return s.trimEnd('.')
         }
 
-        /**
-         * Returns true if [host] equals any domain in [domainSet] or is a subdomain of one.
-         * Example: "mobile.x.com" matches "x.com" in O(number of dots).
-         */
         fun matchesDomainSet(host: String, domainSet: Set<String>): Boolean {
             if (host.isEmpty() || domainSet.isEmpty()) return false
             var current = host

@@ -131,5 +131,17 @@
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- Android Quick Settings Tile -->
+        <service
+            android:name=".service.BlockBuddyTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_shield"
+            android:label="BlockBuddy Shield"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
