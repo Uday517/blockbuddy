@@ -1,3 +1,4 @@
 -keep class com.blockbuddy.service.** { *; }
 -keep class com.blockbuddy.security.** { *; }
+-keep class com.blockbuddy.model.** { *; }
 -dontwarn org.json.**
