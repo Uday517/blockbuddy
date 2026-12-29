@@ -372,6 +372,14 @@ private fun ShieldOverviewTab(
     val deviceAdminActive = remember(refreshKey) { isDeviceAdminEnabled(context) }
     val batteryUnrestricted = remember(refreshKey) { isIgnoringBatteryOptimizations(context) }
     val overlayAllowed = remember(refreshKey) { Settings.canDrawOverlays(context) }
+    val strictPrivateDnsHost = remember(refreshKey) {
+        runCatching {
+            val mode = Settings.Global.getString(context.contentResolver, "private_dns_mode")
+            if (mode == "hostname") {
+                Settings.Global.getString(context.contentResolver, "private_dns_specifier").orEmpty()
+            } else ""
+        }.getOrDefault("")
+    }
     val guardsReady = listOf(accessibilityActive, vpnActive, deviceAdminActive, batteryUnrestricted, overlayAllowed).count { it }
     val nowMs = remember(snapshot, refreshKey) { System.currentTimeMillis() }
     val activeSchedules = remember(snapshot, refreshKey) {
@@ -457,7 +465,7 @@ private fun ShieldOverviewTab(
                             fontSize = 15.sp
                         )
                         Text(
-                            text = "Indefinite • All Browsers + IPv4/IPv6 DNS (1.1.1.3) + DoH Guard • Zero Muse Bypass.",
+                            text = "Indefinite • All Browsers + AdGuard Family DNS (Ads + 18+) • Zero Muse Bypass.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
@@ -573,10 +581,34 @@ private fun ShieldOverviewTab(
             )
         }
 
-        item {
+        if (strictPrivateDnsHost.isNotBlank()) {
+            item(key = "private_dns_warning") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2111)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Strict Private DNS Conflict ($strictPrivateDnsHost)",
+                            color = AmberWarning,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = "Set Android Private DNS to Automatic or Off so apps don't report offline. BlockBuddy already uses AdGuard Family DNS (Ads + 18+).",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "vpn_row") {
             EngineSetupRow(
                 title = "Dual-Stack DNS-Only VPN Shield",
-                subtitle = "IPv4+IPv6 DNS + DoH Guard + LRU Cache (0% traffic proxy)",
+                subtitle = "AdGuard Family DNS (Ads + 18+) + LRU Cache (0% traffic proxy)",
                 enabled = vpnActive,
                 actionLabel = "Start",
                 onAction = onStartVpn

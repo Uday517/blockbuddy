@@ -410,7 +410,7 @@ class BlockBuddyVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield)
             .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText("Silent DNS Shield • UPI/Banking Bypass • 0% Traffic Proxy")
+            .setContentText("AdGuard Family DNS (Ads + 18+) • 0% Traffic Proxy")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -428,9 +428,10 @@ class BlockBuddyVpnService : VpnService() {
         private const val LOCAL_TUN_IPV6 = "fd00:1:fd00:1:fd00:1:fd00:1"
         private const val VIRTUAL_DNS_IPV6 = "fd00:1:fd00:1:fd00:1:fd00:2"
 
-        private const val UPSTREAM_DNS_IPV4_PRIMARY = "1.1.1.3"
-        private const val UPSTREAM_DNS_IPV4_SECONDARY = "1.0.0.3"
-        private const val UPSTREAM_DNS_IPV6_FALLBACK = "2606:4700:4700::1113"
+        // AdGuard Family DNS: blocks ads + trackers + 18+/adult content natively
+        private const val UPSTREAM_DNS_IPV4_PRIMARY = "94.140.14.15"
+        private const val UPSTREAM_DNS_IPV4_SECONDARY = "94.140.15.16"
+        private const val UPSTREAM_DNS_IPV6_FALLBACK = "2a10:50c0::bad1:ff"
         private const val MAX_CACHE_ENTRIES = 1024
         private const val WORKER_COUNT = 2
 
