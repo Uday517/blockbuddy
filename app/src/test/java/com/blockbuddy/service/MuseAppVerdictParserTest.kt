@@ -52,4 +52,19 @@ class MuseAppVerdictParserTest {
         )
         assertNull(tooLong)
     }
+
+    @Test
+    fun parsesSplitInlineNodesAndColonFormatting() {
+        val code = "BB-4X2Q"
+        val splitNodes = listOf(
+            "Approved for a quick check.",
+            "MUSE_GRANTED",
+            "BB-4X2Q",
+            "FOR 2 MIN"
+        )
+        assertEquals(2, MuseAppVerdictParser.extractApprovedMinutes(splitNodes, code, 15))
+
+        val colonFormat = listOf("MUSE_GRANTED: BB-4X2Q FOR 5M")
+        assertEquals(5, MuseAppVerdictParser.extractApprovedMinutes(colonFormat, code, 15))
+    }
 }

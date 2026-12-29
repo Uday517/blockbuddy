@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -107,13 +108,19 @@ class BlockOverlayActivity : ComponentActivity() {
         val reasonTitle = intent.getStringExtra(EXTRA_REASON_TITLE) ?: "Blocked"
         val reasonDetail = intent.getStringExtra(EXTRA_REASON_DETAIL) ?: "Protected by BlockBuddy."
         val linkedMusePkg = BlockBuddyApp.instance.policyStore.currentSnapshot().museConfig.museAppPackage
-        val displayTarget = if (targetType == TargetType.APP && target.isNotBlank()) {
-            runCatching {
-                val appInfo = packageManager.getApplicationInfo(target, 0)
-                packageManager.getApplicationLabel(appInfo).toString()
-            }.getOrDefault(target)
-        } else {
-            target
+        val isAntiTamperDisarm = target.equals(
+            com.blockbuddy.data.BlockPolicyStore.ANTI_TAMPER_DISARM_TARGET,
+            ignoreCase = true
+        )
+        val displayTarget = when {
+            isAntiTamperDisarm -> "Anti-Tamper Settings Guard"
+            targetType == TargetType.APP && target.isNotBlank() -> {
+                runCatching {
+                    val appInfo = packageManager.getApplicationInfo(target, 0)
+                    packageManager.getApplicationLabel(appInfo).toString()
+                }.getOrDefault(target)
+            }
+            else -> target
         }
 
         setContent {
@@ -180,7 +187,7 @@ class BlockOverlayActivity : ComponentActivity() {
                                 res.grant.id,
                                 res.grant.expiresAtEpochMs
                             )
-                            if (targetType == TargetType.APP) {
+                            if (targetType == TargetType.APP && !isAntiTamperDisarm) {
                                 packageManager.getLaunchIntentForPackage(target)?.let { launch ->
                                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     startActivity(launch)
@@ -222,8 +229,10 @@ private fun BlockShieldScreen(
     val gatekeeper = remember { MuseGatekeeper() }
     val scope = rememberCoroutineScope()
     val app = BlockBuddyApp.instance
-    val remainingBudget = remember(target) { app.policyStore.remainingDailyUnlocks() }
-    val dailyLimit = remember(target) { app.policyStore.currentSnapshot().museConfig.dailyUnlockLimit }
+    val auditLog by app.policyStore.auditLogFlow.collectAsState()
+    val snapshot by app.policyStore.snapshotFlow.collectAsState()
+    val dailyLimit = snapshot.museConfig.dailyUnlockLimit
+    val remainingBudget = remember(auditLog, dailyLimit) { app.policyStore.remainingDailyUnlocks() }
 
     var showMuseChat by remember { mutableStateOf(false) }
     var inputText by remember { mutableStateOf("") }

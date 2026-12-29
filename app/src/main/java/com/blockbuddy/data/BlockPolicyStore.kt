@@ -306,6 +306,13 @@ class BlockPolicyStore(
         return (config.dailyUnlockLimit - approvalsToday).coerceAtLeast(0)
     }
 
+    fun isAntiTamperTemporarilyDisarmed(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        return currentSnapshot().grants.any {
+            it.expiresAtEpochMs > nowEpochMs &&
+                it.target.equals(ANTI_TAMPER_DISARM_TARGET, ignoreCase = true)
+        }
+    }
+
     @Synchronized
     fun updateMuseConfig(
         transform: (MuseConfig) -> MuseConfig,
@@ -314,9 +321,9 @@ class BlockPolicyStore(
     ): Boolean {
         val current = currentSnapshot()
         val updatedConfig = transform(current.museConfig)
-        // Prevent disarming anti-tamper while a schedule or timer is actively enforcing
+        // Once Anti-Tamper is armed, ONLY Muse can disarm it (via a temporary Muse disarm grant).
         if (current.museConfig.antiTamperArmed && !updatedConfig.antiTamperArmed &&
-            blockEngine.isAnyScheduleOrTimerActive(current, nowEpochMs)
+            !isAntiTamperTemporarilyDisarmed(nowEpochMs)
         ) {
             return false
         }
@@ -625,5 +632,6 @@ class BlockPolicyStore(
         private const val KEY_POLICY_JSON = "policy_json"
         private const val KEY_AUDIT_LOG = "muse_audit_log"
         private const val MAX_AUDIT_ENTRIES = 100
+        const val ANTI_TAMPER_DISARM_TARGET = "__anti_tamper_disarm__"
     }
 }

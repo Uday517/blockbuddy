@@ -52,14 +52,17 @@ object MuseAppVerdictParser {
         if (expectedCode.isBlank()) return null
         val escapedCode = Regex.escape(expectedCode.trim().uppercase(Locale.ROOT))
         val verdictRegex = Regex(
-            """\bMUSE_GRANTED\s+$escapedCode\s+FOR\s+(\d{1,2})\s+MIN(?:S|UTES?)?\b""",
+            """\bMUSE_GRANTED[\s:\-–—]+$escapedCode[\s:\-–—]+FOR[\s:\-–—]+(\d{1,2})\s*(?:M|MIN|MINS|MINUTE|MINUTES)\b""",
             RegexOption.IGNORE_CASE
         )
 
+        val nonTemplateNodes = ArrayList<String>(screenTextNodes.size)
         for (rawNode in screenTextNodes) {
             val cleaned = rawNode
                 .replace("*", "")
                 .replace("`", "")
+                .replace("_", " ")
+                .replace(Regex("\\s+"), " ")
                 .trim()
             if (cleaned.isEmpty()) continue
 
@@ -70,10 +73,31 @@ object MuseAppVerdictParser {
                 continue
             }
 
-            val match = verdictRegex.find(cleaned)
+            // Re-normalize MUSE GRANTED after underscore replacement above
+            val normalizedForMatch = rawNode
+                .replace("*", "")
+                .replace("`", "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+
+            val match = verdictRegex.find(normalizedForMatch)
             if (match != null) {
                 val mins = match.groupValues[1].toIntOrNull() ?: continue
                 if (mins in 1..maxMinutes) {
+                    return mins
+                }
+            }
+            nonTemplateNodes.add(normalizedForMatch)
+        }
+
+        // Fallback: some chat apps (e.g. Meta AI / React Native / Compose markdown) split
+        // a single reply across adjacent inline text nodes. Join non-template nodes and re-check.
+        if (nonTemplateNodes.size > 1) {
+            val joined = nonTemplateNodes.joinToString(" ")
+            val match = verdictRegex.find(joined)
+            if (match != null) {
+                val mins = match.groupValues[1].toIntOrNull()
+                if (mins != null && mins in 1..maxMinutes) {
                     return mins
                 }
             }

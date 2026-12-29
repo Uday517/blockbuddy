@@ -3,6 +3,7 @@ package com.blockbuddy.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -58,6 +59,10 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         val eventType = event.eventType
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (pkg != currentForegroundPackage) {
+                // Reset cooldown on app switch so reopening a blocked app immediately blocks instantly
+                lastBlockedOverlayElapsedMs = 0L
+            }
             currentForegroundPackage = pkg
             lastInspectedUrl = ""
             checkAppAndAntiTamper(pkg)
@@ -80,6 +85,25 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         }
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            // Fast O(1) ~100ns app check closes Recents/gesture-resume bypass where
+            // OEMs (e.g. HyperOS/MIUI) skip emitting TYPE_WINDOW_STATE_CHANGED.
+            if (pkg != currentForegroundPackage) {
+                lastBlockedOverlayElapsedMs = 0L
+                currentForegroundPackage = pkg
+                lastInspectedUrl = ""
+            }
+            val app = BlockBuddyApp.instance
+            val decision = app.blockEngine.evaluateApp(pkg, app.policyStore.currentSnapshot())
+            if (decision !is BlockDecision.Allowed && decision !is BlockDecision.AllowedByMuseGrant) {
+                if (decision is BlockDecision.BlockedPermanentAdult) {
+                    app.statsTracker.recordAdultBlocked()
+                } else {
+                    app.statsTracker.recordAppBlocked()
+                }
+                enforceBlock(decision, isBrowser = false)
+                return
+            }
+
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
                 inspectBrowserUrl(pkg, force = false)
             } else if (pkg == SETTINGS_PACKAGE || pkg == PACKAGE_INSTALLER) {
@@ -164,6 +188,7 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         val app = BlockBuddyApp.instance
         val snapshot = app.policyStore.currentSnapshot()
         if (!snapshot.museConfig.antiTamperArmed) return
+        if (app.policyStore.isAntiTamperTemporarilyDisarmed()) return
 
         val root = rootInActiveWindow ?: return
         val visibleText = collectShallowText(root, maxNodes = 48).lowercase(Locale.ROOT)
@@ -171,13 +196,15 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
 
         val touchesBlockBuddy = visibleText.contains("blockbuddy") ||
             visibleText.contains("blockbuddy shield") ||
-            visibleText.contains("blockbuddy dns")
+            visibleText.contains("blockbuddy dns") ||
+            visibleText.contains("system guard")
 
         val isTamperAttempt =
             (touchesBlockBuddy && (
                 visibleText.contains("force stop") ||
                     visibleText.contains("uninstall") ||
                     visibleText.contains("deactivate") ||
+                    visibleText.contains("device admin") ||
                     visibleText.contains("clear storage") ||
                     visibleText.contains("clear data") ||
                     visibleText.contains("use blockbuddy") ||
@@ -261,7 +288,13 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
                 else -> return
             }
         }
-        // Snap shield instantly with zero animation lag, then navigate browser away
+        // If Display-Over-Other-Apps is granted, startActivity bypasses Android's 5s Home-button
+        // BAL delay and snaps the shield over the app in <30ms. Otherwise, kick the blocked app
+        // to Home immediately (<20ms) so the user cannot interact with it while the banner opens.
+        val canDrawOverlays = Settings.canDrawOverlays(this)
+        if (!canDrawOverlays && !isBrowser) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        }
         startActivity(intent)
         if (isBrowser) {
             performGlobalAction(GLOBAL_ACTION_BACK)
@@ -284,7 +317,7 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         lastMuseScanElapsedMs = nowElapsed
 
         val root = rootInActiveWindow ?: return
-        val nonInputTexts = collectNonEditableTexts(root, maxNodes = 70)
+        val nonInputTexts = collectNonEditableTexts(root, maxNodes = 500)
         val approvedMins = MuseAppVerdictParser.extractApprovedMinutes(
             screenTextNodes = nonInputTexts,
             expectedCode = challenge.code,
@@ -304,7 +337,9 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
                 "Muse unlocked ${res.grant.target} for ${approvedMins}m!",
                 Toast.LENGTH_LONG
             ).show()
-            if (res.grant.targetType == TargetType.APP) {
+            if (res.grant.targetType == TargetType.APP &&
+                !res.grant.target.equals(com.blockbuddy.data.BlockPolicyStore.ANTI_TAMPER_DISARM_TARGET, ignoreCase = true)
+            ) {
                 packageManager.getLaunchIntentForPackage(res.grant.target)?.let { launch ->
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(launch)
@@ -314,22 +349,27 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
     }
 
     private fun collectNonEditableTexts(root: AccessibilityNodeInfo, maxNodes: Int): List<String> {
-        val result = ArrayList<String>(32)
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        val result = ArrayList<String>(64)
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < maxNodes) {
-            val node = queue.removeFirst()
+        while (stack.isNotEmpty() && visited < maxNodes) {
+            val node = stack.removeLast()
             visited++
             val cls = node.className?.toString().orEmpty()
             val isInputField = node.isEditable || cls.endsWith("EditText")
             if (!isInputField) {
                 node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { result.add(it) }
+                node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { desc ->
+                    if (result.lastOrNull() != desc) result.add(desc)
+                }
             }
+            // Push children left-to-right so LIFO stack visits bottom-most (newest) chat messages first
             for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
+                node.getChild(i)?.let { stack.addLast(it) }
             }
         }
+        result.reverse()
         return result
     }
 

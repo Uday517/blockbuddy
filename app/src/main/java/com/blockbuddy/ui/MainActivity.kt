@@ -211,7 +211,6 @@ private fun MainDashboard() {
     val app = BlockBuddyApp.instance
     val snapshot by app.policyStore.snapshotFlow.collectAsState()
     val auditLog by app.policyStore.auditLogFlow.collectAsState()
-    val stats by app.statsTracker.statsFlow.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var editingSchedule by remember { mutableStateOf<BlockSchedule?>(null) }
@@ -286,41 +285,34 @@ private fun MainDashboard() {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            Crossfade(
-                targetState = selectedTab,
-                animationSpec = tween(durationMillis = 180),
-                label = "tab_crossfade"
-            ) { tab ->
-                when (tab) {
-                    0 -> ShieldOverviewTab(
-                        snapshot = snapshot,
-                        stats = stats,
-                        installedApps = installedApps,
-                        appLabelMap = appLabelMap,
-                        onStartVpn = {
-                            val prep = VpnService.prepare(context)
-                            if (prep != null) {
-                                vpnPermissionLauncher.launch(prep)
-                            } else {
-                                BlockBuddyVpnService.start(context)
-                            }
+            when (selectedTab) {
+                0 -> ShieldOverviewTab(
+                    snapshot = snapshot,
+                    installedApps = installedApps,
+                    appLabelMap = appLabelMap,
+                    onStartVpn = {
+                        val prep = VpnService.prepare(context)
+                        if (prep != null) {
+                            vpnPermissionLauncher.launch(prep)
+                        } else {
+                            BlockBuddyVpnService.start(context)
                         }
-                    )
-                    1 -> SchedulesTab(
-                        snapshot = snapshot,
-                        appLabelMap = appLabelMap,
-                        onEditSchedule = { sched ->
-                            editingSchedule = sched
-                            showCreateScheduleDialog = true
-                        }
-                    )
-                    2 -> TimersTab(
-                        snapshot = snapshot,
-                        installedApps = installedApps,
-                        appLabelMap = appLabelMap
-                    )
-                    3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog, installedApps = installedApps)
-                }
+                    }
+                )
+                1 -> SchedulesTab(
+                    snapshot = snapshot,
+                    appLabelMap = appLabelMap,
+                    onEditSchedule = { sched ->
+                        editingSchedule = sched
+                        showCreateScheduleDialog = true
+                    }
+                )
+                2 -> TimersTab(
+                    snapshot = snapshot,
+                    installedApps = installedApps,
+                    appLabelMap = appLabelMap
+                )
+                3 -> MuseConfigTab(snapshot = snapshot, auditLog = auditLog, installedApps = installedApps)
             }
         }
     }
@@ -354,7 +346,6 @@ private fun MainDashboard() {
 @Composable
 private fun ShieldOverviewTab(
     snapshot: BlockPolicySnapshot,
-    stats: ShieldStats,
     installedApps: List<InstalledAppInfo>,
     appLabelMap: Map<String, String>,
     onStartVpn: () -> Unit
@@ -377,13 +368,14 @@ private fun ShieldOverviewTab(
     // Read resumeTick so returning from Settings/dialogs immediately recomposes guard statuses
     val refreshKey = resumeTick
     val accessibilityActive = remember(refreshKey) { BlockBuddyAccessibilityService.isServiceRunning() }
-    val vpnActive = remember(refreshKey, stats) { BlockBuddyVpnService.isRunning.get() }
+    val vpnActive = remember(refreshKey, snapshot) { BlockBuddyVpnService.isRunning.get() }
     val deviceAdminActive = remember(refreshKey) { isDeviceAdminEnabled(context) }
     val batteryUnrestricted = remember(refreshKey) { isIgnoringBatteryOptimizations(context) }
-    val guardsReady = listOf(accessibilityActive, vpnActive, deviceAdminActive, batteryUnrestricted).count { it }
-    val nowMs = System.currentTimeMillis()
-    val nowZdt = ZonedDateTime.now()
+    val overlayAllowed = remember(refreshKey) { Settings.canDrawOverlays(context) }
+    val guardsReady = listOf(accessibilityActive, vpnActive, deviceAdminActive, batteryUnrestricted, overlayAllowed).count { it }
+    val nowMs = remember(snapshot, refreshKey) { System.currentTimeMillis() }
     val activeSchedules = remember(snapshot, refreshKey) {
+        val nowZdt = ZonedDateTime.now()
         snapshot.schedules.filter { ScheduleEvaluator.isScheduleActive(it, nowZdt) }
     }
     val activeTimers = remember(snapshot, refreshKey) {
@@ -401,7 +393,9 @@ private fun ShieldOverviewTab(
             .distinct()
             .sorted()
     }
-    val activeGrants = snapshot.grants.filter { it.expiresAtEpochMs > nowMs }
+    val activeGrants = remember(snapshot.grants, nowMs) {
+        snapshot.grants.filter { it.expiresAtEpochMs > nowMs }
+    }
 
     var testDomainInput by remember { mutableStateOf("") }
     var testResultText by remember { mutableStateOf<String?>(null) }
@@ -423,12 +417,12 @@ private fun ShieldOverviewTab(
                     Text("100% Local • IPv4+IPv6 DNS • Zero-Polling", fontSize = 12.sp, color = TextSecondary)
                 }
                 Surface(
-                    color = if (guardsReady == 4) EmeraldPrimary.copy(alpha = 0.2f) else AmberWarning.copy(alpha = 0.2f),
+                    color = if (guardsReady == 5) EmeraldPrimary.copy(alpha = 0.2f) else AmberWarning.copy(alpha = 0.2f),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        text = if (guardsReady == 4) "FORTRESS 4/4" else "SETUP $guardsReady/4",
-                        color = if (guardsReady == 4) EmeraldPrimary else AmberWarning,
+                        text = if (guardsReady == 5) "FORTRESS 5/5" else "SETUP $guardsReady/5",
+                        color = if (guardsReady == 5) EmeraldPrimary else AmberWarning,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -472,27 +466,17 @@ private fun ShieldOverviewTab(
             }
         }
 
-        // Live Telemetry Metrics Grid
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MetricTile("Apps Blocked", "${stats.appsBlocked}", EmeraldPrimary, Modifier.weight(1f))
-                MetricTile("Sites Blocked", "${stats.sitesBlocked}", MuseViolet, Modifier.weight(1f))
-                MetricTile("18+ Stopped", "${stats.adultBlocked}", CrimsonAlert, Modifier.weight(1f))
-                MetricTile("DNS Cache", "${stats.dnsCacheHitPercent}%", AmberWarning, Modifier.weight(1f))
-            }
+        // Live Telemetry Metrics Grid (isolated state collection so DNS ticks never recompose the list)
+        item(key = "metrics") {
+            LiveMetricsRow()
         }
 
         // Live Enforcement Status
-        item {
+        item(key = "enforcement") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -619,7 +603,7 @@ private fun ShieldOverviewTab(
             )
         }
 
-        item {
+        item(key = "battery") {
             EngineSetupRow(
                 title = "Battery Unrestricted",
                 subtitle = "Keeps event-driven shield alive without Doze kills",
@@ -629,44 +613,78 @@ private fun ShieldOverviewTab(
             )
         }
 
-        // Anti-Tamper Settings Lock
-        item {
+        item(key = "overlay") {
+            EngineSetupRow(
+                title = "Instant Block Overlay",
+                subtitle = "Bypasses Android's 5s background launch delay for instant blocking",
+                enabled = overlayAllowed,
+                actionLabel = "Allow",
+                onAction = {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    context.startActivity(intent)
+                }
+            )
+        }
+
+        // Anti-Tamper Settings Lock (Once armed, ONLY Muse can disarm it!)
+        item(key = "anti_tamper") {
+            val museDisarmActive = activeGrants.any {
+                it.target.equals(com.blockbuddy.data.BlockPolicyStore.ANTI_TAMPER_DISARM_TARGET, ignoreCase = true)
+            }
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Anti-Tamper Settings Guard", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(
-                            "Blocks Force Stop, Clear Data, Date/Time clock hacks, Private DNS & chrome://flags.",
-                            color = TextSecondary,
-                            fontSize = 12.sp
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Anti-Tamper Settings Guard", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                text = when {
+                                    museDisarmActive -> "Temporarily disarmed by Muse — you may adjust Settings or toggle OFF now."
+                                    snapshot.museConfig.antiTamperArmed -> "ARMED (Muse-Only Disarm). Blocks Force Stop, Uninstall, Device Admin removal, Private DNS & clock hacks."
+                                    else -> "Blocks Force Stop, Uninstall, Device Admin removal, Private DNS & clock hacks. Once armed, only Muse can disarm it."
+                                },
+                                color = if (museDisarmActive) AmberWarning else TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Switch(
+                            checked = snapshot.museConfig.antiTamperArmed,
+                            onCheckedChange = { armed ->
+                                val ok = app.policyStore.updateMuseConfig(
+                                    transform = { it.copy(antiTamperArmed = armed) },
+                                    blockEngine = app.blockEngine
+                                )
+                                if (!ok) {
+                                    Toast.makeText(
+                                        context,
+                                        "Only Muse can disarm Anti-Tamper! Convince Muse first.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    val disarmIntent = Intent(context, BlockOverlayActivity::class.java).apply {
+                                        putExtra(BlockOverlayActivity.EXTRA_TARGET, com.blockbuddy.data.BlockPolicyStore.ANTI_TAMPER_DISARM_TARGET)
+                                        putExtra(BlockOverlayActivity.EXTRA_TARGET_TYPE, TargetType.APP.name)
+                                        putExtra(BlockOverlayActivity.EXTRA_IS_PERMANENT_ADULT, false)
+                                        putExtra(BlockOverlayActivity.EXTRA_REASON_TITLE, "Anti-Tamper Disarm Request")
+                                        putExtra(
+                                            BlockOverlayActivity.EXTRA_REASON_DETAIL,
+                                            "Anti-Tamper protects your permanent 18+ shield and uninstall lock. Only Muse can grant a temporary disarm window if you have a genuine maintenance reason."
+                                        )
+                                    }
+                                    context.startActivity(disarmIntent)
+                                }
+                            }
                         )
                     }
-                    Switch(
-                        checked = snapshot.museConfig.antiTamperArmed,
-                        onCheckedChange = { armed ->
-                            val ok = app.policyStore.updateMuseConfig(
-                                transform = { it.copy(antiTamperArmed = armed) },
-                                blockEngine = app.blockEngine
-                            )
-                            if (!ok) {
-                                Toast.makeText(
-                                    context,
-                                    "Cannot disarm Anti-Tamper while a schedule or timer is active!",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    )
                 }
             }
         }
@@ -822,6 +840,20 @@ private fun applyDiscreetLauncherMode(context: Context, discreet: Boolean) {
         if (discreet) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
         PackageManager.DONT_KILL_APP
     )
+}
+
+@Composable
+private fun LiveMetricsRow() {
+    val stats by BlockBuddyApp.instance.statsTracker.statsFlow.collectAsState()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        MetricTile("Apps Blocked", "${stats.appsBlocked}", EmeraldPrimary, Modifier.weight(1f))
+        MetricTile("Sites Blocked", "${stats.sitesBlocked}", MuseViolet, Modifier.weight(1f))
+        MetricTile("18+ Stopped", "${stats.adultBlocked}", CrimsonAlert, Modifier.weight(1f))
+        MetricTile("DNS Cache", "${stats.dnsCacheHitPercent}%", AmberWarning, Modifier.weight(1f))
+    }
 }
 
 @Composable

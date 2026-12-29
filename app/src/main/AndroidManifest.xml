@@ -24,6 +24,9 @@
     <!-- Optional battery optimization exemption so Android doesn't kill the shield -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Instant block shield overlay (bypasses Android 14-16 5s Home-button BAL delay) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <application
         android:name=".BlockBuddyApp"
         android:allowBackup="false"
