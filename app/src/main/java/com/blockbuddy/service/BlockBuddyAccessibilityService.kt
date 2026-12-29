@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.blockbuddy.BlockBuddyApp
 import com.blockbuddy.model.BlockDecision
@@ -59,20 +60,24 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         val eventType = event.eventType
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (isNotificationOrOverlayEvent(event)) return
+
+            val decision = checkAppAndAntiTamper(pkg, event)
+            if (decision) return
+
             if (pkg != currentForegroundPackage) {
                 // Reset cooldown on app switch so reopening a blocked app immediately blocks instantly
                 lastBlockedOverlayElapsedMs = 0L
+                currentForegroundPackage = pkg
+                lastInspectedUrl = ""
             }
-            currentForegroundPackage = pkg
-            lastInspectedUrl = ""
-            checkAppAndAntiTamper(pkg)
 
             // Only perform split-screen rootInActiveWindow Binder IPC when a lock is actually active
             val app = BlockBuddyApp.instance
             if (app.blockEngine.isAnyScheduleOrTimerActive(app.policyStore.currentSnapshot())) {
                 val rootPkg = rootInActiveWindow?.packageName?.toString()
                 if (!rootPkg.isNullOrEmpty() && rootPkg != pkg && rootPkg != packageName) {
-                    checkAppAndAntiTamper(rootPkg)
+                    checkAppAndAntiTamper(rootPkg, event = null)
                 }
             }
 
@@ -87,14 +92,17 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             // Fast O(1) ~100ns app check closes Recents/gesture-resume bypass where
             // OEMs (e.g. HyperOS/MIUI) skip emitting TYPE_WINDOW_STATE_CHANGED.
-            if (pkg != currentForegroundPackage) {
-                lastBlockedOverlayElapsedMs = 0L
-                currentForegroundPackage = pkg
-                lastInspectedUrl = ""
-            }
             val app = BlockBuddyApp.instance
             val decision = app.blockEngine.evaluateApp(pkg, app.policyStore.currentSnapshot())
             if (decision !is BlockDecision.Allowed && decision !is BlockDecision.AllowedByMuseGrant) {
+                // Only block if this package is actually the foreground application window
+                // (never interrupt the user for floating/heads-up notifications or toasts).
+                if (!isForegroundApplicationWindow(event, pkg)) return
+                if (pkg != currentForegroundPackage) {
+                    lastBlockedOverlayElapsedMs = 0L
+                    currentForegroundPackage = pkg
+                    lastInspectedUrl = ""
+                }
                 if (decision is BlockDecision.BlockedPermanentAdult) {
                     app.statsTracker.recordAdultBlocked()
                 } else {
@@ -102,6 +110,12 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
                 }
                 enforceBlock(decision, isBrowser = false)
                 return
+            }
+
+            if (pkg != currentForegroundPackage && !isNotificationOrOverlayEvent(event)) {
+                lastBlockedOverlayElapsedMs = 0L
+                currentForegroundPackage = pkg
+                lastInspectedUrl = ""
             }
 
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
@@ -115,33 +129,72 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
     }
 
     fun recheckForegroundApp() {
-        val pkg = currentForegroundPackage
+        val pkg = rootInActiveWindow?.packageName?.toString()
+            ?.takeIf { it.isNotEmpty() && it != packageName }
+            ?: currentForegroundPackage
         if (pkg.isNotEmpty() && pkg != packageName) {
-            checkAppAndAntiTamper(pkg)
+            checkAppAndAntiTamper(pkg, event = null)
             if (BrowserUrlExtractor.isBrowserPackage(pkg)) {
                 inspectBrowserUrl(pkg, force = true)
             }
         }
     }
 
-    private fun checkAppAndAntiTamper(pkg: String) {
+    private fun checkAppAndAntiTamper(pkg: String, event: AccessibilityEvent?): Boolean {
         val app = BlockBuddyApp.instance
         val snapshot = app.policyStore.currentSnapshot()
 
         val decision = app.blockEngine.evaluateApp(pkg, snapshot)
         if (decision !is BlockDecision.Allowed && decision !is BlockDecision.AllowedByMuseGrant) {
+            // Verify this blocked app is actually the active foreground app window,
+            // NOT a floating/heads-up notification or toast from a blocked app.
+            if (!isForegroundApplicationWindow(event, pkg)) return false
+
+            if (pkg != currentForegroundPackage) {
+                lastBlockedOverlayElapsedMs = 0L
+                currentForegroundPackage = pkg
+                lastInspectedUrl = ""
+            }
             if (decision is BlockDecision.BlockedPermanentAdult) {
                 app.statsTracker.recordAdultBlocked()
             } else {
                 app.statsTracker.recordAppBlocked()
             }
             enforceBlock(decision, isBrowser = false)
-            return
+            return true
         }
 
         if (pkg == SETTINGS_PACKAGE || pkg == PACKAGE_INSTALLER) {
             checkSettingsAntiTamper()
         }
+        return false
+    }
+
+    private fun isNotificationOrOverlayEvent(event: AccessibilityEvent): Boolean {
+        val cls = event.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
+        return cls.contains("notification") || cls.contains("toast")
+    }
+
+    /**
+     * Returns true ONLY if [pkg] is the actual active foreground application window.
+     * Filters out floating/heads-up notifications, toasts, and system overlays from blocked apps
+     * so notifications never interrupt the user with a full-screen block banner.
+     *
+     * Note: Only called after O(1) evaluateApp() already says Blocked (0 overhead for allowed apps).
+     */
+    private fun isForegroundApplicationWindow(event: AccessibilityEvent?, pkg: String): Boolean {
+        if (event != null) {
+            if (isNotificationOrOverlayEvent(event)) return false
+            val winType = runCatching { event.source?.window?.type }.getOrNull()
+            if (winType != null && winType != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                return false
+            }
+        }
+        val activeRootPkg = rootInActiveWindow?.packageName?.toString()
+        if (!activeRootPkg.isNullOrEmpty() && activeRootPkg != pkg) {
+            return false
+        }
+        return true
     }
 
     private fun inspectBrowserUrl(pkg: String, force: Boolean) {
