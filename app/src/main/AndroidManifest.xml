@@ -27,6 +27,11 @@
     <!-- Instant block shield overlay (bypasses Android 14-16 5s Home-button BAL delay) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- Optional one-time ADB permission for self-healing Family Private DNS on public Wi-Fi -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <application
         android:name=".BlockBuddyApp"
         android:allowBackup="false"

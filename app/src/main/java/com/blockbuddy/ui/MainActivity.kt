@@ -118,6 +118,7 @@ import com.blockbuddy.service.BlockBuddyAccessibilityService
 import com.blockbuddy.service.BlockBuddyVpnService
 import com.blockbuddy.service.BrowserUrlExtractor
 import com.blockbuddy.service.LocalMuseHttpServer
+import com.blockbuddy.service.PrivateDnsGuardian
 import com.blockbuddy.service.UnlockExpiryReceiver
 import com.blockbuddy.ui.theme.AmberWarning
 import com.blockbuddy.ui.theme.BlockBuddyTheme
@@ -369,6 +370,11 @@ private fun ShieldOverviewTab(
     val refreshKey = resumeTick
     val accessibilityActive = remember(refreshKey) { BlockBuddyAccessibilityService.isServiceRunning() }
     val vpnActive = remember(refreshKey, snapshot) { BlockBuddyVpnService.isRunning.get() }
+    val familyPrivateDnsActive = remember(refreshKey) {
+        PrivateDnsGuardian.isFamilyPrivateDnsActive(context) || PrivateDnsGuardian.isInPublicWifiFallback()
+    }
+    val dnsShieldActive = vpnActive || familyPrivateDnsActive
+    val autoHealReady = remember(refreshKey) { PrivateDnsGuardian.hasWriteSecureSettings(context) }
     val deviceAdminActive = remember(refreshKey) { isDeviceAdminEnabled(context) }
     val batteryUnrestricted = remember(refreshKey) { isIgnoringBatteryOptimizations(context) }
     val overlayAllowed = remember(refreshKey) { Settings.canDrawOverlays(context) }
@@ -380,7 +386,7 @@ private fun ShieldOverviewTab(
             } else ""
         }.getOrDefault("")
     }
-    val guardsReady = listOf(accessibilityActive, vpnActive, deviceAdminActive, batteryUnrestricted, overlayAllowed).count { it }
+    val guardsReady = listOf(accessibilityActive, dnsShieldActive, deviceAdminActive, batteryUnrestricted, overlayAllowed).count { it }
     val nowMs = remember(snapshot, refreshKey) { System.currentTimeMillis() }
     val activeSchedules = remember(snapshot, refreshKey) {
         val nowZdt = ZonedDateTime.now()
@@ -581,7 +587,7 @@ private fun ShieldOverviewTab(
             )
         }
 
-        if (strictPrivateDnsHost.isNotBlank()) {
+        if (vpnActive && strictPrivateDnsHost.isNotBlank()) {
             item(key = "private_dns_warning") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2111)),
@@ -596,7 +602,7 @@ private fun ShieldOverviewTab(
                             fontSize = 13.sp
                         )
                         Text(
-                            text = "Set Android Private DNS to Automatic or Off so apps don't report offline. BlockBuddy already uses AdGuard Family DNS (Ads + 18+).",
+                            text = "Turn off BlockBuddy's VPN to use Private DNS with no VPN icon, OR set Android Private DNS to Automatic.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
@@ -606,12 +612,34 @@ private fun ShieldOverviewTab(
         }
 
         item(key = "vpn_row") {
+            val dnsTitle = when {
+                familyPrivateDnsActive && !vpnActive -> "DNS Shield (AdGuard Family Private DNS)"
+                else -> "DNS Shield (AdGuard Family / Local VPN)"
+            }
+            val dnsSubtitle = when {
+                PrivateDnsGuardian.isInPublicWifiFallback() && !vpnActive ->
+                    "Public Wi-Fi fallback active • Auto-restores family.adguard-dns.com when you leave"
+                familyPrivateDnsActive && !vpnActive ->
+                    "Ads + 18+ blocked via family.adguard-dns.com • No VPN icon" +
+                        if (autoHealReady) " • Public Wi-Fi auto-heal ON" else ""
+                vpnActive -> "Local DNS-only VPN active (AdGuard Family Ads + 18+)"
+                autoHealReady -> "Tap Enable to activate family.adguard-dns.com (No VPN icon + auto-heal)"
+                else -> "Set Android Private DNS to family.adguard-dns.com (no VPN icon) or start local VPN"
+            }
             EngineSetupRow(
-                title = "Dual-Stack DNS-Only VPN Shield",
-                subtitle = "AdGuard Family DNS (Ads + 18+) + LRU Cache (0% traffic proxy)",
-                enabled = vpnActive,
-                actionLabel = "Start",
-                onAction = onStartVpn
+                title = dnsTitle,
+                subtitle = dnsSubtitle,
+                enabled = dnsShieldActive,
+                actionLabel = if (autoHealReady) "Enable" else "Start",
+                onAction = {
+                    if (autoHealReady) {
+                        PrivateDnsGuardian.enforceFamilyPrivateDns(context)
+                        resumeTick++
+                        Toast.makeText(context, "Enabled family.adguard-dns.com (No VPN icon!)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        onStartVpn()
+                    }
+                }
             )
         }
 

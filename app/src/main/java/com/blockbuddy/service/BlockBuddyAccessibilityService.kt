@@ -41,9 +41,11 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        PrivateDnsGuardian.startMonitoring(this)
     }
 
     override fun onDestroy() {
+        PrivateDnsGuardian.stopMonitoring(this)
         instanceRef = WeakReference(null)
         super.onDestroy()
     }
