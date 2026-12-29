@@ -185,7 +185,8 @@ class BlockOverlayActivity : ComponentActivity() {
                             UnlockExpiryReceiver.scheduleExpiry(
                                 this@BlockOverlayActivity,
                                 res.grant.id,
-                                res.grant.expiresAtEpochMs
+                                res.grant.expiresAtEpochMs,
+                                res.grant.target
                             )
                             if (targetType == TargetType.APP && !isAntiTamperDisarm) {
                                 packageManager.getLaunchIntentForPackage(target)?.let { launch ->

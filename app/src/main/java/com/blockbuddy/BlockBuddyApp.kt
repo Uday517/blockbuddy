@@ -40,6 +40,14 @@ class BlockBuddyApp : Application() {
         if (policyStore.currentSnapshot().museConfig.localApiEnabled) {
             localMuseHttpServer.start()
         }
+
+        // Discover all installed browsers off the main thread so even newly installed browsers are shielded
+        Thread({
+            com.blockbuddy.service.BrowserUrlExtractor.refreshInstalledBrowsers(this)
+        }, "BlockBuddy-BrowserScan").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     companion object {

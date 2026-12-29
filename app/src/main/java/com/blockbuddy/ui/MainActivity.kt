@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
             reason = reason
         )) {
             is UnlockGrantResult.Granted -> {
-                UnlockExpiryReceiver.scheduleExpiry(this, res.grant.id, res.grant.expiresAtEpochMs)
+                UnlockExpiryReceiver.scheduleExpiry(this, res.grant.id, res.grant.expiresAtEpochMs, res.grant.target)
                 Toast.makeText(this, "Muse unlocked $target for ${duration}m", Toast.LENGTH_LONG).show()
                 if (targetType == TargetType.APP) {
                     packageManager.getLaunchIntentForPackage(target)?.let { launch ->
@@ -821,6 +821,35 @@ private fun ShieldOverviewTab(
                     }
                     OutlinedButton(onClick = { showVpnBypassPicker = true }) {
                         Text("Manage", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // OEM Autostart Helper (Xiaomi HyperOS / MIUI / Oppo / Vivo reboot survival)
+        item(key = "oem_autostart") {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Reboot Autostart (HyperOS / OEM)", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Enable Autostart so Accessibility & Private DNS Auto-Heal survive phone reboots.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(onClick = { openOemAutostartSettings(context) }) {
+                        Text("Open")
                     }
                 }
             }
@@ -1742,6 +1771,37 @@ private fun ScheduleEditorDialog(
                     )
                 }
 
+                val previewSh = (startHour.toIntOrNull() ?: 8).coerceIn(0, 23)
+                val previewSm = (startMin.toIntOrNull() ?: 0).coerceIn(0, 59)
+                val previewEh = (endHour.toIntOrNull() ?: 23).coerceIn(0, 23)
+                val previewEm = (endMin.toIntOrNull() ?: 0).coerceIn(0, 59)
+                val previewSchedule = BlockSchedule(
+                    name = name.ifBlank { "Focus Schedule" },
+                    startMinuteOfDay = previewSh * 60 + previewSm,
+                    endMinuteOfDay = previewEh * 60 + previewEm,
+                    daysOfWeek = selectedDays.ifEmpty { setOf(1, 2, 3, 4, 5, 6, 7) },
+                    enabled = initialSchedule?.enabled ?: true
+                )
+                val willBeActiveImmediately = ScheduleEvaluator.isScheduleActive(previewSchedule, ZonedDateTime.now())
+
+                Surface(
+                    color = if (willBeActiveImmediately) CrimsonAlert.copy(alpha = 0.16f) else EmeraldPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (willBeActiveImmediately) {
+                            "⚠ ACTIVE RIGHT NOW (${previewSchedule.formatWindow()}) — Saving will lock immediately and cannot be edited until the window ends!"
+                        } else {
+                            "✓ Window: ${previewSchedule.formatWindow()} (Not active right now)"
+                        },
+                        color = if (willBeActiveImmediately) Color(0xFFFCA5A5) else EmeraldPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     dayLabels.forEach { (dayNum, label) ->
                         FilterChip(
@@ -1976,6 +2036,35 @@ private fun isDeviceAdminEnabled(context: Context): Boolean {
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun openOemAutostartSettings(context: Context) {
+    val oemIntents = listOf(
+        Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+        Intent().setComponent(ComponentName("com.letv.android.letvsafe", "com.letv.android.letvsafe.AutobootManageActivity")),
+        Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")),
+        Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+        Intent().setComponent(ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")),
+        Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+        Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"))
+    )
+    for (intent in oemIntents) {
+        try {
+            if (intent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(intent)
+                return
+            }
+        } catch (_: Exception) {
+        }
+    }
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+        )
+    } catch (_: Exception) {
+    }
 }
 
 private fun requestIgnoreBatteryOptimizations(context: Context) {

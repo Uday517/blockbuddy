@@ -219,7 +219,7 @@ class LocalMuseHttpServer(
             reason = reason
         )) {
             is UnlockGrantResult.Granted -> {
-                UnlockExpiryReceiver.scheduleExpiry(context, result.grant.id, result.grant.expiresAtEpochMs)
+                UnlockExpiryReceiver.scheduleExpiry(context, result.grant.id, result.grant.expiresAtEpochMs, result.grant.target)
                 if (launchAfter && targetType == TargetType.APP) {
                     context.packageManager.getLaunchIntentForPackage(target)?.let { launch ->
                         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

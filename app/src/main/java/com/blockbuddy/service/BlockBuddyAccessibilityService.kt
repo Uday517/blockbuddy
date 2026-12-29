@@ -1,7 +1,11 @@
 package com.blockbuddy.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
@@ -37,17 +41,48 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
     private var lastMuseScanElapsedMs: Long = 0L
     private var lastBlockedOverlayElapsedMs: Long = 0L
     private var lastInspectedUrl: String = ""
+    private var packageInstallReceiver: BroadcastReceiver? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
         PrivateDnsGuardian.startMonitoring(this)
+        BrowserUrlExtractor.refreshInstalledBrowsers(this)
+        registerPackageInstallReceiver()
     }
 
     override fun onDestroy() {
+        unregisterPackageInstallReceiver()
         PrivateDnsGuardian.stopMonitoring(this)
         instanceRef = WeakReference(null)
         super.onDestroy()
+    }
+
+    private fun registerPackageInstallReceiver() {
+        if (packageInstallReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                BrowserUrlExtractor.refreshInstalledBrowsers(context)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+        packageInstallReceiver = receiver
+    }
+
+    private fun unregisterPackageInstallReceiver() {
+        packageInstallReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+        }
+        packageInstallReceiver = null
     }
 
     override fun onInterrupt() {
@@ -386,7 +421,7 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         )
 
         if (res is UnlockGrantResult.Granted) {
-            UnlockExpiryReceiver.scheduleExpiry(this, res.grant.id, res.grant.expiresAtEpochMs)
+            UnlockExpiryReceiver.scheduleExpiry(this, res.grant.id, res.grant.expiresAtEpochMs, res.grant.target)
             Toast.makeText(
                 this,
                 "Muse unlocked ${res.grant.target} for ${approvedMins}m!",

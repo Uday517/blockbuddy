@@ -1,5 +1,9 @@
 package com.blockbuddy.service
 
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
@@ -60,8 +64,34 @@ object BrowserUrlExtractor {
 
     val SUPPORTED_BROWSERS: Set<String> = BROWSER_URL_BAR_IDS.keys
 
+    @Volatile
+    private var dynamicBrowsers: Set<String> = emptySet()
+
+    /**
+     * Discovers ALL installed browser apps (any app handling browsable https:// intents)
+     * so even a newly impulse-installed obscure browser is automatically protected.
+     */
+    fun refreshInstalledBrowsers(context: Context) {
+        try {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            val resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            val discovered = HashSet<String>(resolved.size)
+            for (info in resolved) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName || pkg == "android" || pkg == "com.android.settings") continue
+                discovered.add(pkg)
+            }
+            dynamicBrowsers = discovered
+        } catch (_: Exception) {
+        }
+    }
+
     fun isBrowserPackage(packageName: String): Boolean {
         return BROWSER_URL_BAR_IDS.containsKey(packageName) ||
+            dynamicBrowsers.contains(packageName) ||
             packageName.contains("browser") ||
             packageName.contains("chrome") ||
             packageName.contains("firefox")
