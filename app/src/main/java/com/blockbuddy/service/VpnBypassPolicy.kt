@@ -14,6 +14,11 @@ object VpnBypassPolicy {
         "com.google.android.captiveportallogin",
         "com.android.networkstack",
         "com.google.android.networkstack",
+        // Google Core Services & Gemini (prevent PrivateDnsBroken / offline false-positives)
+        "com.google.android.apps.bard",
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.gms",
+        "com.android.vending",
         // Major Indian UPI & Payment Apps
         "com.phonepe.app",
         "com.google.android.apps.nbu.paisa.user",
