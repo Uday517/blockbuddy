@@ -1,6 +1,6 @@
 # BlockBuddy — Ultra-Low-Battery Local Android App & Website Blocker
 
-**BlockBuddy** is a 100% local, native Kotlin Android app & website blocker engineered for **near-zero battery drain**, **uncompromising permanent 18+/adult blocking**, and **AI-gated unlocks (Muse)** during active schedules and focus timers.
+**BlockBuddy** is a 100% local, native Kotlin Android focus & digital-wellbeing blocker engineered for **near-zero battery drain**, **always-on Safe Browsing content protection**, and **AI-gated unlocks (Muse)** during active schedules and focus timers.
 
 ---
 
@@ -11,13 +11,13 @@
    - **Dual-Stack IPv4 + IPv6 DNS-Only Local VPN (`BlockBuddyVpnService`)**: Routes **only** the virtual DNS IPs (`10.215.173.2/32` and `fd00:1:fd00:1:fd00:1:fd00:2/128`) through TUN — **never** `0.0.0.0/0` or `::/0`. Normal HTTPS, video, messaging, and app traffic bypasses the VPN at native kernel speed with 0% proxy battery drain. Includes a **512-entry LRU DNS cache** (0 radio wakeup for repeat lookups) and **DoH canary/bootstrap blocking** (`use-application-dns.net`, `dns.google`, etc.) so browsers respect the local DNS shield.
    - **Single-Shot Re-Lock Alarm (`UnlockExpiryReceiver`)**: Zero timers when idle; schedules a single exact `AlarmManager` wakeup only when a temporary Muse unlock is actively counting down.
 
-2. **Permanent 18+ / Porn Shield ("No Mercy")**
-   - Indefinite 24/7 enforcement with **no schedule, no toggle, and no Muse unlock possible**.
-   - Four defense-in-depth layers across **all browsers**:
-     1. Curated built-in adult domain suffix blocklist (`app/src/main/assets/adult_domains.txt` — blocks all subdomains like `m.`, `www.`, `cdn.`) + percent-decoding & zero-width char stripping to defeat URL obfuscation.
-     2. Adult TLD blocking (`.xxx`, `.porn`, `.sex`, `.adult`, `.webcam`, `.cam`).
-     3. Browser address-bar URL & search-query heuristics across 30+ Android browsers (Chrome, Brave, Firefox, Edge, Samsung Internet, Opera, Vivaldi, DuckDuckGo, Kiwi, Cromite, Tor, etc.).
-     4. Cloudflare for Families upstream DNS (`1.1.1.3` / `1.0.0.3`) inside the local IPv4+IPv6 DNS VPN.
+2. **Always-On Safe Browsing & Content Safety Shield**
+   - Indefinite 24/7 enforcement with **no schedule, no toggle, and no AI unlock override**.
+   - Four defense-in-depth layers across **all installed browsers** (dynamically discovered via `PackageManager` + 30+ explicit view-ID profiles):
+     1. Curated built-in restricted-domain suffix blocklist (Aho-Corasick O(n) matcher + percent-decoding & zero-width char stripping to defeat URL obfuscation).
+     2. Restricted-category TLD filtering.
+     3. Browser address-bar URL & query heuristics across Chrome, Brave, Firefox, Edge, Samsung Internet, Opera, Vivaldi, DuckDuckGo, Kiwi, Cromite, and newly installed browsers.
+     4. Self-healing **AdGuard Family Private DNS** (`family.adguard-dns.com`, zero VPN icon, auto-fallback on captive/public Wi-Fi) or optional dual-stack local DNS-only VPN (`94.140.14.15` / `94.140.15.16`).
 
 3. **Tamper-Locked Schedules, Timers & Anti-Tamper**
    - Supports same-day (e.g. `08:00 – 23:00`), 24-hour, and overnight schedules (e.g. `22:00 – 06:00`) with 1-tap presets and quick website chips.
@@ -83,7 +83,7 @@ EOF
 blockbuddy://muse/unlock?target=x.com&type=DOMAIN&duration=10&ts=1735420000&nonce=abc12345&sig=<hmac_hex>&reason=Urgent+work+link
 ```
 
-> **Note:** Even with a valid HMAC-SHA256 signature from Muse, any 18+/adult domain or app is **hard-rejected** with `PERMANENT_ADULT_BLOCK`.
+> **Note:** Even with a valid HMAC-SHA256 signature from Muse, any always-on Safe Browsing restricted domain or app is **hard-rejected**.
 
 ---
 

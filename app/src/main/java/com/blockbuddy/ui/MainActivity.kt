@@ -465,13 +465,13 @@ private fun ShieldOverviewTab(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "18+ / Porn Shield: PERMANENTLY ON",
+                            text = "Safe Browsing Shield: PERMANENTLY ON",
                             color = Color(0xFFFCA5A5),
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
                         )
                         Text(
-                            text = "Indefinite • All Browsers + AdGuard Family DNS (Ads + 18+) • Zero Muse Bypass.",
+                            text = "Indefinite • All Browsers + AdGuard Family DNS (Ads + Safe Browsing) • Zero Bypass.",
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
@@ -620,9 +620,9 @@ private fun ShieldOverviewTab(
                 PrivateDnsGuardian.isInPublicWifiFallback() && !vpnActive ->
                     "Public Wi-Fi fallback active • Auto-restores family.adguard-dns.com when you leave"
                 familyPrivateDnsActive && !vpnActive ->
-                    "Ads + 18+ blocked via family.adguard-dns.com • No VPN icon" +
+                    "Ads + Safe Browsing via family.adguard-dns.com • No VPN icon" +
                         if (autoHealReady) " • Public Wi-Fi auto-heal ON" else ""
-                vpnActive -> "Local DNS-only VPN active (AdGuard Family Ads + 18+)"
+                vpnActive -> "Local DNS-only VPN active (AdGuard Family Ads + Safe Browsing)"
                 autoHealReady -> "Tap Enable to activate family.adguard-dns.com (No VPN icon + auto-heal)"
                 else -> "Set Android Private DNS to family.adguard-dns.com (no VPN icon) or start local VPN"
             }
@@ -737,7 +737,7 @@ private fun ShieldOverviewTab(
                                         putExtra(BlockOverlayActivity.EXTRA_REASON_TITLE, "Anti-Tamper Disarm Request")
                                         putExtra(
                                             BlockOverlayActivity.EXTRA_REASON_DETAIL,
-                                            "Anti-Tamper protects your permanent 18+ shield and uninstall lock. Only Muse can grant a temporary disarm window if you have a genuine maintenance reason."
+                                            "Anti-Tamper protects your Safe Browsing shield and uninstall lock. Only Muse can grant a temporary disarm window if you have a genuine maintenance reason."
                                         )
                                     }
                                     context.startActivity(disarmIntent)
@@ -765,7 +765,7 @@ private fun ShieldOverviewTab(
                         OutlinedTextField(
                             value = testDomainInput,
                             onValueChange = { testDomainInput = it },
-                            placeholder = { Text("e.g. x.com or pornhub.com", fontSize = 12.sp) },
+                            placeholder = { Text("e.g. x.com or reddit.com", fontSize = 12.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -773,7 +773,7 @@ private fun ShieldOverviewTab(
                             onClick = {
                                 val res = app.blockEngine.evaluateDomainOrUrl(testDomainInput, snapshot)
                                 testResultText = when (res) {
-                                    is BlockDecision.BlockedPermanentAdult -> "BLOCKED (18+ Permanent — No Mercy)"
+                                    is BlockDecision.BlockedPermanentAdult -> "BLOCKED (Safe Browsing — Permanent)"
                                     is BlockDecision.BlockedBySchedule -> "BLOCKED by ${res.scheduleName} (${res.windowLabel})"
                                     is BlockDecision.BlockedByTimer -> "BLOCKED by ${res.timerName}"
                                     is BlockDecision.AllowedByMuseGrant -> "ALLOWED temporarily by ${res.grant.grantedBy}"
@@ -940,7 +940,7 @@ private fun LiveMetricsRow() {
     ) {
         MetricTile("Apps Blocked", "${stats.appsBlocked}", EmeraldPrimary, Modifier.weight(1f))
         MetricTile("Sites Blocked", "${stats.sitesBlocked}", MuseViolet, Modifier.weight(1f))
-        MetricTile("18+ Stopped", "${stats.adultBlocked}", CrimsonAlert, Modifier.weight(1f))
+        MetricTile("Unsafe Blocked", "${stats.adultBlocked}", CrimsonAlert, Modifier.weight(1f))
         MetricTile("DNS Cache", "${stats.dnsCacheHitPercent}%", AmberWarning, Modifier.weight(1f))
     }
 }

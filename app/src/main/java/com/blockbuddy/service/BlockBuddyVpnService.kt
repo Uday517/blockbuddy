@@ -410,7 +410,7 @@ class BlockBuddyVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield)
             .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText("AdGuard Family DNS (Ads + 18+) • 0% Traffic Proxy")
+            .setContentText("AdGuard Family DNS (Ads + Safe Browsing) • 0% Traffic Proxy")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)

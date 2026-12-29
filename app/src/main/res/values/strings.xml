@@ -2,8 +2,8 @@
 <resources>
     <string name="app_name">BlockBuddy</string>
     <string name="accessibility_service_label">BlockBuddy Shield</string>
-    <string name="accessibility_service_description">Event-driven, ultra-low-battery app and browser URL blocker. Enforces permanent 18+ protection and scheduled app/website locks with Muse AI unlock control.</string>
-    <string name="device_admin_description">Protects BlockBuddy from being uninstalled while permanent 18+ shield or active schedules are running.</string>
+    <string name="accessibility_service_description">Event-driven, ultra-low-battery app and browser URL blocker. Enforces always-on Safe Browsing protection and scheduled app/website locks with Muse AI unlock control.</string>
+    <string name="device_admin_description">Protects BlockBuddy from being uninstalled while Safe Browsing shield or active focus schedules are running.</string>
     <string name="vpn_notification_channel">BlockBuddy DNS Shield</string>
     <string name="vpn_notification_title">BlockBuddy DNS Shield Active</string>
     <string name="vpn_notification_text">Local DNS-only filtering active (0% traffic proxy overhead)</string>

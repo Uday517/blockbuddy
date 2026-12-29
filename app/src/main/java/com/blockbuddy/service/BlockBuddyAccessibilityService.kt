@@ -348,10 +348,10 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
                     putExtra(BlockOverlayActivity.EXTRA_TARGET, decision.target)
                     putExtra(BlockOverlayActivity.EXTRA_TARGET_TYPE, TargetType.DOMAIN.name)
                     putExtra(BlockOverlayActivity.EXTRA_IS_PERMANENT_ADULT, true)
-                    putExtra(BlockOverlayActivity.EXTRA_REASON_TITLE, "18+ Permanent Shield")
+                    putExtra(BlockOverlayActivity.EXTRA_REASON_TITLE, "Safe Browsing Shield")
                     putExtra(
                         BlockOverlayActivity.EXTRA_REASON_DETAIL,
-                        "Adult / 18+ content is permanently blocked indefinitely. No schedules, no toggles, and no AI unlocks."
+                        "Restricted content is permanently blocked indefinitely. No schedules, no toggles, and no AI unlocks."
                     )
                 }
                 is BlockDecision.BlockedBySchedule -> {

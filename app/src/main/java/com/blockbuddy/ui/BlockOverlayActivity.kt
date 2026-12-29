@@ -325,7 +325,7 @@ private fun BlockShieldScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "PERMANENT 18+ BLOCK ACTIVE\nThis content is blocked indefinitely across all browsers, IPv4 & IPv6 DNS. It cannot be scheduled, paused, or unlocked by Muse.",
+                        text = "PERMANENT SAFE BROWSING BLOCK ACTIVE\nThis content is blocked indefinitely across all browsers and DNS. It cannot be scheduled, paused, or unlocked by Muse.",
                         color = Color(0xFFFCA5A5),
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
