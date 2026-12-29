@@ -72,6 +72,8 @@ class BlockBuddyVpnService : VpnService() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val running = AtomicBoolean(false)
     private val writeLock = Any()
+    @Volatile
+    private var activePrivateDnsHost: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -140,6 +142,14 @@ class BlockBuddyVpnService : VpnService() {
             return
         }
 
+        // Exclude the user's configured System Private DNS hostname from DoH blocking so Android
+        // never marks our VPN as PrivateDnsBroken (which makes Gemini / Google apps report offline).
+        activePrivateDnsHost = runCatching {
+            android.provider.Settings.Global.getString(contentResolver, "private_dns_specifier")
+                ?.trim()
+                ?.lowercase(java.util.Locale.ROOT)
+                .orEmpty()
+        }.getOrDefault("")
         vpnInterface = tun
         running.set(true)
         isRunning.set(true)
@@ -217,8 +227,9 @@ class BlockBuddyVpnService : VpnService() {
 
             val parsed = DnsPacketParser.parseQuery(buffer, bytesRead) ?: continue
 
-            // 1. Block DoH canary/bootstrap domains so browsers respect our local DNS shield
-            if (DOH_BYPASS_DOMAINS.contains(parsed.domain)) {
+            // 1. Block browser DoH canary domains so browsers respect our local DNS shield,
+            //    while NEVER blocking the device's configured System Private DNS specifier.
+            if (DOH_BYPASS_DOMAINS.contains(parsed.domain) && parsed.domain != activePrivateDnsHost) {
                 sendNxDomain(buffer, parsed, output)
                 continue
             }
@@ -423,25 +434,15 @@ class BlockBuddyVpnService : VpnService() {
         private const val MAX_CACHE_ENTRIES = 1024
         private const val WORKER_COUNT = 2
 
+        // Only block browser-specific DoH canary/bootstrap domains.
+        // Do NOT block system Private DNS (DoT) hostnames like dns.adguard-dns.com / dns.google,
+        // otherwise Android marks the VPN as PrivateDnsBroken and apps like Gemini report offline.
         private val DOH_BYPASS_DOMAINS = hashSetOf(
             "use-application-dns.net",
             "mask.icloud.com",
             "mask-h2.icloud.com",
-            "dns.google",
-            "dns.google.com",
-            "dns64.dns.google",
-            "cloudflare-dns.com",
             "mozilla.cloudflare-dns.com",
-            "chrome.cloudflare-dns.com",
-            "one.one.one.one",
-            "dns.quad9.net",
-            "dns9.quad9.net",
-            "doh.opendns.com",
-            "dns.nextdns.io",
-            "dns.adguard-dns.com",
-            "dns.adguard.com",
-            "doh.cleanbrowsing.org",
-            "dns.mullvad.net"
+            "chrome.cloudflare-dns.com"
         )
 
         private const val CHANNEL_ID = "blockbuddy_dns_shield"
