@@ -102,6 +102,7 @@
         <service
             android:name=".service.BlockBuddyAccessibilityService"
             android:exported="false"
+            android:foregroundServiceType="specialUse"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
@@ -110,6 +111,9 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Event-driven app and browser URL focus blocker keeping protection active across Recents clears" />
         </service>
 
         <!-- Ultra-Low-Battery DNS-Only Local VPN Service -->

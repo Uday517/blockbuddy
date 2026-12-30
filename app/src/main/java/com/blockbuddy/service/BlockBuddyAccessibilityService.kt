@@ -1,10 +1,15 @@
 package com.blockbuddy.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -12,11 +17,14 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import com.blockbuddy.BlockBuddyApp
+import com.blockbuddy.R
 import com.blockbuddy.model.BlockDecision
 import com.blockbuddy.model.TargetType
 import com.blockbuddy.model.UnlockGrantResult
 import com.blockbuddy.ui.BlockOverlayActivity
+import com.blockbuddy.ui.MainActivity
 import java.lang.ref.WeakReference
 import java.util.Locale
 
@@ -46,16 +54,64 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        promoteToSilentForeground()
         PrivateDnsGuardian.startMonitoring(this)
         BrowserUrlExtractor.refreshInstalledBrowsers(this)
         registerPackageInstallReceiver()
     }
 
     override fun onDestroy() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         unregisterPackageInstallReceiver()
         PrivateDnsGuardian.stopMonitoring(this)
         instanceRef = WeakReference(null)
         super.onDestroy()
+    }
+
+    /**
+     * Promotes this AccessibilityService to a silent, zero-CPU foreground service so OEM
+     * Recents killers (like Xiaomi HyperOS SwipeUpClean) cannot kill the shield when the user
+     * swipes the app away — without needing any VPN or showing a VPN status bar icon.
+     */
+    private fun promoteToSilentForeground() {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    SHIELD_CHANNEL_ID,
+                    "BlockBuddy Shield",
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val launchIntent = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification: Notification = NotificationCompat.Builder(this, SHIELD_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_shield)
+                .setContentTitle("Focus Shield Active")
+                .setContentText("Event-driven • 0% polling • Swipe-safe")
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setContentIntent(launchIntent)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    SHIELD_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(SHIELD_NOTIFICATION_ID, notification)
+            }
+        }
     }
 
     private fun registerPackageInstallReceiver() {
@@ -468,6 +524,8 @@ class BlockBuddyAccessibilityService : AccessibilityService() {
         private const val PACKAGE_INSTALLER = "com.google.android.packageinstaller"
         private const val BROWSER_SCAN_DEBOUNCE_MS = 250L
         private const val OVERLAY_COOLDOWN_MS = 600L
+        private const val SHIELD_CHANNEL_ID = "blockbuddy_focus_shield"
+        private const val SHIELD_NOTIFICATION_ID = 1002
 
         @Volatile
         private var instanceRef: WeakReference<BlockBuddyAccessibilityService?> = WeakReference(null)
