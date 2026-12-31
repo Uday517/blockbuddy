@@ -1,0 +1,5 @@
+module CBlockBuddyCore {
+    header "../../../core/include/blockbuddy_core.h"
+    link "blockbuddy_core"
+    export *
+}

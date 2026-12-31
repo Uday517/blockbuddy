@@ -12,3 +12,7 @@
 *.aab
 *.jks
 *.keystore
+core/target
+desktop/target
+macos/.build
+macos/dist

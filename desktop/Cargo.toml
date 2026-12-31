@@ -1,0 +1,18 @@
+[package]
+name = "blockbuddy-desktop"
+version = "1.0.0"
+edition = "2021"
+description = "Ultra-low-RAM (~2-4 MB) zero-dependency Windows & Linux daemon, CLI, and local dashboard powered by blockbuddy-core"
+
+[[bin]]
+name = "blockbuddy"
+path = "src/main.rs"
+
+[dependencies]
+blockbuddy-core = { path = "../core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlockBuddy — Ultra-Low-RAM Desktop Shield</title>
+  <style>
+    :root { --bg:#0b0f19; --card:#131a2a; --border:#23304d; --text:#e8eefc; --muted:#8fa2c8; --accent:#5b82ff; --ok:#2dd4bf; --err:#fb7185; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); padding:24px; max-width:920px; margin-inline:auto; }
+    h1 { margin:0 0 4px; font-size:24px; display:flex; align-items:center; gap:10px; }
+    .badge { font-size:11px; padding:3px 9px; border-radius:999px; background:rgba(45,212,191,.16); color:var(--ok); font-weight:700; }
+    .sub { color:var(--muted); font-size:13px; margin:0 0 20px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px; margin-bottom:14px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
+    .card h2 { margin:0 0 10px; font-size:15px; }
+    .stat { font-size:26px; font-weight:700; margin:4px 0; }
+    .muted { color:var(--muted); font-size:12px; }
+    input, textarea { width:100%; background:#0b0f19; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; margin:6px 0 10px; font-size:13px; }
+    button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+    button.sec { background:#1e2942; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    pre { background:#0b0f19; border:1px solid var(--border); padding:10px; border-radius:8px; font-size:12px; overflow-x:auto; white-space:pre-wrap; }
+    #toast { margin-top:10px; font-size:13px; color:var(--ok); min-height:18px; }
+  </style>
+</head>
+<body>
+  <h1>BlockBuddy Desktop <span class="badge" id="plat">RUST CORE</span></h1>
+  <p class="sub">Zero-dependency Rust daemon (~2–4 MB RAM, 0% idle CPU) · Always-On Safe Browsing 24/7 · Muse AI Unlocks</p>
+
+  <div class="grid">
+    <div class="card">
+      <div class="muted">Safe Browsing Domains (24/7 Locked)</div>
+      <div class="stat" id="sb-count">—</div>
+      <div class="muted">Embedded in Rust binary (0 disk I/O)</div>
+    </div>
+    <div class="card">
+      <div class="muted">Active Lock Status</div>
+      <div class="stat" id="lock-state">—</div>
+      <div class="muted" id="budget">Daily Muse unlocks left: —</div>
+    </div>
+    <div class="card">
+      <div class="muted">OS Hosts Shield</div>
+      <div class="row" style="margin-top:10px">
+        <button onclick="syncHosts()">Sync OS /etc/hosts</button>
+        <button class="sec" onclick="refresh()">Refresh</button>
+      </div>
+      <div class="muted" style="margin-top:8px">Run daemon with sudo / Admin to enforce hosts blocks.</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Start Tamper-Locked Focus Timer</h2>
+      <input id="f-name" value="Deep Work Sprint" placeholder="Session name" />
+      <input id="f-mins" type="number" value="45" min="1" max="480" />
+      <input id="f-domains" value="x.com,youtube.com,reddit.com" placeholder="Domains (comma-separated)" />
+      <input id="f-apps" value="discord,spotify" placeholder="App process names (comma-separated)" />
+      <button onclick="startFocus()">Lock In</button>
+    </div>
+
+    <div class="card">
+      <h2>Muse Unlock (Built-in AI or Phone/Web BB-XXXX)</h2>
+      <input id="m-target" value="x.com" placeholder="Target domain or app" />
+      <textarea id="m-msg" rows="2" placeholder="Explain your urgent reason + minutes (e.g. 'Reply to urgent client DM about deploy for 5 min')"></textarea>
+      <div class="row">
+        <button onclick="askMuse()">Ask Built-in Muse</button>
+        <button class="sec" onclick="genChallenge()">Generate BB-XXXX Prompt</button>
+      </div>
+      <pre id="m-out" style="display:none;margin-top:10px"></pre>
+      <div id="verdict-box" style="display:none;margin-top:8px">
+        <textarea id="m-verdict" rows="2" placeholder="Paste Muse reply: MUSE_GRANTED BB-XXXX FOR 10 MIN"></textarea>
+        <button onclick="verifyVerdict()">Verify Verdict &amp; Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const toast = msg => { $('toast').textContent = msg; };
+
+    async function refresh() {
+      const r = await fetch('/v1/status').then(x => x.json());
+      $('plat').textContent = (r.platform || 'RUST CORE').toUpperCase();
+      $('sb-count').textContent = r.safe_browsing_domains;
+      $('lock-state').textContent = r.any_lock_active ? 'LOCKED' : 'SAFE BROWSING';
+      $('budget').textContent = `Daily Muse unlocks left: ${r.remaining_daily_unlocks}`;
+    }
+
+    async function syncHosts() {
+      const r = await fetch('/v1/hosts/sync', { method: 'POST' }).then(x => x.json());
+      toast(r.ok ? `Synced ${r.domains_blocked} domains to OS hosts file.` : r.message);
+    }
+
+    async function startFocus() {
+      const r = await fetch('/v1/focus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: $('f-name').value,
+          duration_minutes: parseInt($('f-mins').value || '25', 10),
+          domains: $('f-domains').value,
+          apps: $('f-apps').value
+        })
+      }).then(x => x.json());
+      toast(r.locked ? `Focus timer locked (${r.timer_id}).` : 'Failed to start timer.');
+      refresh();
+    }
+
+    async function askMuse() {
+      const r = await fetch('/v1/muse/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: $('m-target').value, target_type: 'DOMAIN', message: $('m-msg').value })
+      }).then(x => x.json());
+      $('m-out').style.display = 'block';
+      $('m-out').textContent = `[${r.status.toUpperCase()}] ${r.reply}`;
+      refresh();
+    }
+
+    async function genChallenge() {
+      const r = await fetch('/v1/muse/challenge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: $('m-target').value, target_type: 'DOMAIN' })
+      }).then(x => x.json());
+      $('m-out').style.display = 'block';
+      $('m-out').textContent = r.prompt;
+      $('verdict-box').style.display = 'block';
+      if (navigator.clipboard) navigator.clipboard.writeText(r.prompt).catch(() => {});
+      toast(`Challenge ${r.code} ready — send to Muse on your phone or browser.`);
+    }
+
+    async function verifyVerdict() {
+      const r = await fetch('/v1/muse/verdict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ verdict: $('m-verdict').value })
+      }).then(x => x.json());
+      toast(r.approved ? `Unlocked ${r.target} for ${r.duration_minutes}m!` : r.message);
+      refresh();
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

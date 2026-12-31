@@ -106,3 +106,35 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 3. Tap **Start** on **Local DNS-Only VPN Shield**.
 4. Tap **Activate** on **Uninstall Protection (Device Admin)** and **Allow** on **Battery Unrestricted**.
 5. Configure your schedules (e.g. `08:00 – 23:00`) on the **Schedules** tab, then arm **Anti-Tamper Settings Guard**.
+
+---
+
+## Cross-Platform Rust Core (`core/`), macOS (`macos/`), Windows & Linux (`desktop/`)
+
+BlockBuddy is architected around a **zero-dependency Rust core (`core/`, `blockbuddy-core`)** compiled with `opt-level = "z"` + LTO and exposed over a C ABI (`core/include/blockbuddy_core.h`) for **minimal RAM, 0% idle CPU, and true cross-platform reach**:
+
+| Platform | Architecture | Footprint | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Shared Core (`core/`)** | Pure Rust (`0` external crates) | **378 KB** `.dylib` | O(n) Aho-Corasick (`304` embedded Safe Browsing domains), FIPS 180-4 SHA-256 + HMAC-SHA256, schedule evaluator, offline Socratic Muse + `BB-XXXX` verdict parser, `/etc/hosts` merger |
+| **macOS (`macos/`)** | Native SwiftUI + AppKit + static `libblockbuddy_core.a` | **2.3 MB** binary / **2.1 MB** `.dmg` | Zero-polling `NSWorkspace` app blocker, browser URL & Muse Web tab watcher, Anti-Tamper guard, floating Block Overlay, Menu Bar Extra, `LaunchAgent`, `blockbuddy://` deep links |
+| **Linux & Windows (`desktop/`)** | Pure Rust daemon + CLI + embedded local Web UI | **445 KB** binary (~2–4 MB RAM) | Pure-Rust `/proc` (Linux) & `taskkill` (Windows) app blocker, OS hosts + DNS flush (`resolvectl` / `ipconfig`), `systemd` / Windows Scheduled Task installer, `http://127.0.0.1:48271` dashboard & HMAC API |
+| **Android (`app/`)** | Native Kotlin + Accessibility + DNS-only Local VPN | **1.2 MB** release APK | Event-driven Accessibility shield, dual-stack DNS-only VPN, AdGuard Family Private DNS, Device Admin uninstall guard, Muse broadcast/HTTP/deep-link bridge |
+
+### Building & Packaging
+
+```bash
+# 1. Rust core unit tests (0 external crates)
+(cd core && cargo test)
+
+# 2. macOS Native App + DMG installer
+(cd macos && swift run --disable-sandbox BlockBuddySelfTest)
+./macos/scripts/build-dmg.sh
+
+# 3. Linux (builds 445 KB binary, installs systemd service & syncs /etc/hosts)
+./desktop/scripts/install-linux.sh
+
+# 4. Windows (PowerShell — builds blockbuddy.exe, installs ONLOGON task & syncs hosts)
+.\desktop\scripts\install-windows.ps1
+```
+
+Automated CI builds for **Linux, Windows, macOS (DMG), and Android (APK)** run on every push via `.github/workflows/release.yml`.
