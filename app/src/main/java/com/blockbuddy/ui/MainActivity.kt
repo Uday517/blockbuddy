@@ -594,7 +594,7 @@ private fun ShieldOverviewTab(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Strict Private DNS Conflict ($strictPrivateDnsHost)",
                             color = AmberWarning,
@@ -606,6 +606,25 @@ private fun ShieldOverviewTab(
                             color = TextSecondary,
                             fontSize = 12.sp
                         )
+                        Button(
+                            onClick = {
+                                val stopIntent = Intent(context, BlockBuddyVpnService::class.java).apply {
+                                    action = BlockBuddyVpnService.ACTION_STOP
+                                }
+                                context.startService(stopIntent)
+                                resumeTick++
+                                Toast.makeText(
+                                    context,
+                                    "Stopped local VPN • Using $strictPrivateDnsHost (No VPN icon)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberWarning, contentColor = Color.Black),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Stop Local VPN (Use Private DNS)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
